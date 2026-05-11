@@ -445,8 +445,8 @@ function PracticeSession({
               >
                 {/* Front face — question */}
                 <div
-                  className={`rounded-2xl border bg-card shadow-sm p-5 transition-all duration-300 ${
-                    wrongFlash ? "border-rose-400/60 shadow-rose-500/10 shadow-lg" : "border-border/50"
+                  className={`rounded-2xl border bg-card shadow-card p-5 transition-all duration-300 ${
+                    wrongFlash ? "border-rose-400/60 !shadow-[0_0_0_2px_rgba(244,63,94,0.18),0_4px_16px_rgba(244,63,94,0.15)]" : "border-border/50"
                   }`}
                   style={{ backfaceVisibility: "hidden" }}
                 >

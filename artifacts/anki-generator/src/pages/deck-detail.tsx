@@ -742,7 +742,7 @@ function StudyMode({ cards, deckId, deckName, deckKind, onExit, savePoint, srsMo
             {/* Front face */}
             <div
               style={{ backfaceVisibility: "hidden" }}
-              className="rounded-2xl border border-border/50 shadow-lg bg-card overflow-hidden flex flex-col min-h-[300px] sm:min-h-[340px]"
+              className="rounded-2xl border border-border/50 shadow-card bg-card overflow-hidden flex flex-col min-h-[300px] sm:min-h-[340px]"
             >
               <div className="flex items-center justify-between px-5 pt-4">
                 <span className="text-[10px] font-mono text-muted-foreground/50 tabular-nums">{index + 1} / {total}</span>
@@ -811,14 +811,14 @@ function StudyMode({ cards, deckId, deckName, deckKind, onExit, savePoint, srsMo
               {/* Back: verdict */}
               <div
                 style={{ backfaceVisibility: "hidden", transform: "rotateY(180deg)" }}
-                className={`absolute inset-0 rounded-2xl border p-5 flex items-center justify-center gap-4 ${
+                className={`absolute inset-0 rounded-2xl border p-5 flex items-center justify-center gap-4 shadow-card ${
                   isCurrentCorrect
                     ? "bg-emerald-500/10 border-emerald-400/60 dark:bg-emerald-950/20"
                     : "bg-rose-500/10 border-rose-400/60 dark:bg-rose-950/20"
                 }`}
               >
-                <div className={`h-12 w-12 rounded-full flex items-center justify-center shrink-0 shadow-lg ${
-                  isCurrentCorrect ? "bg-emerald-500 shadow-emerald-500/30" : "bg-rose-500 shadow-rose-500/30"
+                <div className={`h-12 w-12 rounded-full flex items-center justify-center shrink-0 shadow-lifted ${
+                  isCurrentCorrect ? "bg-emerald-500" : "bg-rose-500"
                 }`}>
                   {isCurrentCorrect
                     ? <Check className="h-6 w-6 text-white stroke-[3]" />

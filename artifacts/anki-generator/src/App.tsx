@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Switch, Route, Router as WouterRouter } from "wouter";
 import { QueryClient } from "@tanstack/react-query";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
@@ -15,19 +16,26 @@ import { SplashScreen } from "@/components/splash-screen";
 import { OfflineQueueProvider } from "@/providers/offline-queue-provider";
 import { PwaInstallProvider } from "@/providers/pwa-install-provider";
 import { PwaInstallPrompt } from "@/components/pwa-install-prompt";
+import { Loader2 } from "lucide-react";
 
+// Dashboard stays eager — it's the landing page.
 import Dashboard from "@/pages/dashboard";
-import Generate from "@/pages/generate";
-import Decks from "@/pages/decks";
-import DeckDetail from "@/pages/deck-detail";
-import Practice from "@/pages/practice";
-import History from "@/pages/history";
-import QbankDetail from "@/pages/qbank-detail";
-import PracticeQbank from "@/pages/practice-qbank";
-import AdminFeedback from "@/pages/admin-feedback";
-import NotFound from "@/pages/not-found";
-import { StudyPlannerTab } from "@/pages/study-planner-tab";
-import StudyDue from "@/pages/study-due";
+
+// All other pages are lazy-loaded so they don't bloat the initial bundle.
+// pdfjs-dist + tesseract.js only enter the bundle when Generate is visited.
+const Generate        = lazy(() => import("@/pages/generate"));
+const Decks           = lazy(() => import("@/pages/decks"));
+const DeckDetail      = lazy(() => import("@/pages/deck-detail"));
+const Practice        = lazy(() => import("@/pages/practice"));
+const History         = lazy(() => import("@/pages/history"));
+const QbankDetail     = lazy(() => import("@/pages/qbank-detail"));
+const PracticeQbank   = lazy(() => import("@/pages/practice-qbank"));
+const AdminFeedback   = lazy(() => import("@/pages/admin-feedback"));
+const StudyPlannerTab = lazy(() =>
+  import("@/pages/study-planner-tab").then(m => ({ default: m.StudyPlannerTab }))
+);
+const StudyDue  = lazy(() => import("@/pages/study-due"));
+const NotFound  = lazy(() => import("@/pages/not-found"));
 
 const ONE_WEEK = 1000 * 60 * 60 * 24 * 7;
 
@@ -36,7 +44,7 @@ const queryClient = new QueryClient({
     queries: {
       gcTime: ONE_WEEK,
       staleTime: 1000 * 60 * 5,
-      retry: (failureCount, err) => {
+      retry: (failureCount) => {
         if (typeof navigator !== "undefined" && !navigator.onLine) return false;
         return failureCount < 2;
       },
@@ -54,24 +62,34 @@ const persister = createSyncStoragePersister({
   throttleTime: 1000,
 });
 
+function PageLoader() {
+  return (
+    <div className="flex-1 flex items-center justify-center min-h-[40vh]">
+      <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/60" />
+    </div>
+  );
+}
+
 function AppRouter() {
   return (
     <Layout>
       <ErrorBoundary>
         <PageTransition>
-          <Switch>
-            <Route path="/" component={Dashboard} />
-            <Route path="/generate" component={Generate} />
-            <Route path="/decks" component={Decks} />
-            <Route path="/decks/:id" component={DeckDetail} />
-            <Route path="/practice/:id" component={Practice} />
-            <Route path="/history" component={History} />
-            <Route path="/qbanks/:id" component={QbankDetail} />
-            <Route path="/practice-qbank/:id" component={PracticeQbank} />
-            <Route path="/planner" component={StudyPlannerTab} />
-            <Route path="/study/due" component={StudyDue} />
-            <Route component={NotFound} />
-          </Switch>
+          <Suspense fallback={<PageLoader />}>
+            <Switch>
+              <Route path="/" component={Dashboard} />
+              <Route path="/generate" component={Generate} />
+              <Route path="/decks" component={Decks} />
+              <Route path="/decks/:id" component={DeckDetail} />
+              <Route path="/practice/:id" component={Practice} />
+              <Route path="/history" component={History} />
+              <Route path="/qbanks/:id" component={QbankDetail} />
+              <Route path="/practice-qbank/:id" component={PracticeQbank} />
+              <Route path="/planner" component={StudyPlannerTab} />
+              <Route path="/study/due" component={StudyDue} />
+              <Route component={NotFound} />
+            </Switch>
+          </Suspense>
         </PageTransition>
       </ErrorBoundary>
     </Layout>
@@ -126,10 +144,12 @@ function App() {
     >
       <TooltipProvider>
         <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-          <Switch>
-            <Route path="/admin/feedback-9x7k" component={AdminFeedback} />
-            <Route component={AppContent} />
-          </Switch>
+          <Suspense fallback={<PageLoader />}>
+            <Switch>
+              <Route path="/admin/feedback-9x7k" component={AdminFeedback} />
+              <Route component={AppContent} />
+            </Switch>
+          </Suspense>
         </WouterRouter>
       </TooltipProvider>
     </PersistQueryClientProvider>

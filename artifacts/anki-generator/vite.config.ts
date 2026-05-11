@@ -75,6 +75,21 @@ export default defineConfig({
   build: {
     outDir: path.resolve(import.meta.dirname, "dist/public"),
     emptyOutDir: true,
+    chunkSizeWarningLimit: 1200,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          // Stable vendor chunks so browsers can cache them across deployments
+          if (id.includes("/node_modules/react/") || id.includes("/node_modules/react-dom/") || id.includes("/node_modules/scheduler/")) return "vendor-react";
+          if (id.includes("/node_modules/@tanstack/")) return "vendor-query";
+          if (id.includes("/node_modules/framer-motion/")) return "vendor-motion";
+          if (id.includes("/node_modules/date-fns/")) return "vendor-date";
+          if (id.includes("/node_modules/lucide-react/")) return "vendor-icons";
+          // PDF + OCR libs are lazy-loaded (only used on Generate page)
+          if (id.includes("/node_modules/pdfjs-dist/") || id.includes("/node_modules/tesseract.js/")) return "vendor-pdf-ocr";
+        },
+      },
+    },
   },
   server: {
     port,

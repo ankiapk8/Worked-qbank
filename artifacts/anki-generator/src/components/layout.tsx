@@ -105,7 +105,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
           style={{ background: dark ? activeBackdrop.dark : activeBackdrop.light }}
         />
       </AnimatePresence>
-      <header className="sticky top-0 z-50 w-full border-b bg-background/90 backdrop-blur supports-[backdrop-filter]:bg-background/60 relative overflow-hidden" style={{ boxShadow: "0 1px 0 0 hsl(var(--border) / 0.5), 0 4px 16px -4px rgba(0,0,0,0.06)" }}>
+      <header className="sticky top-0 z-50 w-full border-b bg-background/88 backdrop-blur-[20px] saturate-[1.5] relative overflow-hidden" style={{ boxShadow: "0 1px 0 hsl(var(--border)/0.5), 0 4px 20px hsl(var(--shadow-color)/0.08)" }}>
         <AnimatePresence mode="wait">
           {activeHeaderAccent && (
             <motion.div

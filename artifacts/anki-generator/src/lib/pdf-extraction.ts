@@ -1,9 +1,34 @@
-import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
-import pdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
-import { createWorker } from "tesseract.js";
+// Heavy libraries (pdfjs-dist + tesseract.js) are loaded on-demand, not at module
+// parse time. This keeps them out of the initial JS bundle entirely — they only
+// enter the chunk when the Generate page is actually visited.
+
 import { apiUrl } from "@/lib/utils";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+// ── Lazy module cache ──────────────────────────────────────────────────────
+
+type PdfjsLib = typeof import("pdfjs-dist/legacy/build/pdf.mjs");
+
+let _pdfjsLib: PdfjsLib | null = null;
+
+async function getPdfjsLib(): Promise<PdfjsLib> {
+  if (_pdfjsLib) return _pdfjsLib;
+  const [mod, workerUrl] = await Promise.all([
+    import("pdfjs-dist/legacy/build/pdf.mjs"),
+    import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url").then(
+      m => (m as unknown as { default: string }).default
+    ),
+  ]);
+  (mod as PdfjsLib).GlobalWorkerOptions.workerSrc = workerUrl;
+  _pdfjsLib = mod as PdfjsLib;
+  return _pdfjsLib;
+}
+
+async function getDynamicCreateWorker() {
+  const { createWorker } = await import("tesseract.js");
+  return createWorker;
+}
+
+// ── Constants ──────────────────────────────────────────────────────────────
 
 type ProgressCallback = (message: string) => void;
 
@@ -33,6 +58,8 @@ export interface PdfExtractionResult {
   pageHasVisuals?: boolean[];
 }
 
+// ── Utilities ──────────────────────────────────────────────────────────────
+
 function normalizeText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
@@ -41,13 +68,19 @@ function copyBuffer(buffer: ArrayBuffer): Uint8Array {
   return new Uint8Array(buffer.slice(0));
 }
 
-async function loadPdf(buffer: ArrayBuffer) {
+// ── PDF loading ────────────────────────────────────────────────────────────
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type PDFDoc = any;
+
+async function loadPdf(buffer: ArrayBuffer): Promise<PDFDoc> {
+  const pdfjsLib = await getPdfjsLib();
   const loadingTask = pdfjsLib.getDocument({ data: copyBuffer(buffer) });
   return loadingTask.promise;
 }
 
 async function renderPageToJpeg(
-  pdf: Awaited<ReturnType<typeof loadPdf>>,
+  pdf: PDFDoc,
   pageNumber: number,
   targetWidth: number = IMAGE_WIDTH_TEXT,
 ): Promise<string> {
@@ -83,6 +116,8 @@ async function renderPageToJpeg(
   });
 }
 
+// ── Text extraction ────────────────────────────────────────────────────────
+
 async function extractEmbeddedText(
   buffer: ArrayBuffer,
   onProgress?: ProgressCallback,
@@ -97,10 +132,10 @@ async function extractEmbeddedText(
       const page = await pdf.getPage(pageNumber);
       const content = await page.getTextContent();
       const pageText = content.items
-        .map((item) => ("str" in item && typeof item.str === "string" ? item.str : ""))
+        .map((item: unknown) => (typeof (item as Record<string, unknown>).str === "string" ? (item as Record<string, unknown>).str : ""))
         .filter(Boolean)
         .join(" ");
-      pageTexts.push(normalizeText(pageText));
+      pageTexts.push(normalizeText(pageText as string));
       page.cleanup();
     }
   } finally {
@@ -110,7 +145,12 @@ async function extractEmbeddedText(
   return { text: normalizeText(pageTexts.join("\n")), pageTexts };
 }
 
-async function extractPageImages(buffer: ArrayBuffer, onProgress?: ProgressCallback): Promise<{ images: string[]; regions: ImageRegion[][]; pageHasVisuals: boolean[] }> {
+// ── Image extraction ───────────────────────────────────────────────────────
+
+async function extractPageImages(
+  buffer: ArrayBuffer,
+  onProgress?: ProgressCallback,
+): Promise<{ images: string[]; regions: ImageRegion[][]; pageHasVisuals: boolean[] }> {
   const pdf = await loadPdf(buffer);
   const images: string[] = [];
   const regions: ImageRegion[][] = [];
@@ -121,20 +161,12 @@ async function extractPageImages(buffer: ArrayBuffer, onProgress?: ProgressCallb
     for (let pageNumber = 1; pageNumber <= pagesToRender; pageNumber++) {
       onProgress?.(`Capturing page ${pageNumber}/${pagesToRender} image…`);
       try {
-        // Detect regions first (cheap — no canvas rendering) so we can pick
-        // the right resolution for this specific page.
         let pageRegions: ImageRegion[] = [];
         try {
           pageRegions = await detectPageImageRegions(pdf, pageNumber);
-        } catch {
-          // ignore — fall back to text-only width
-        }
-        // pageHasVisuals: true whenever any qualifying region is detected on the page,
-        // regardless of size — this drives the UI badge and AI focus hints.
+        } catch { /* ignore */ }
+
         const hasVisuals = pageRegions.length > 0;
-        // Render-resolution heuristic: upgrade to 1600px only when the page has a
-        // large raster image (>20% area) or 2+ distinct vector clusters, which
-        // suggests a chart/table/diagram worth high-fidelity capture.
         const rasterArea = pageRegions
           .filter(r => r.source === "raster")
           .reduce((max, r) => Math.max(max, r.w * r.h), 0);
@@ -145,9 +177,7 @@ async function extractPageImages(buffer: ArrayBuffer, onProgress?: ProgressCallb
         images.push(dataUrl);
         regions.push(pageRegions);
         pageHasVisuals.push(hasVisuals);
-      } catch {
-        // skip failed page renders
-      }
+      } catch { /* skip failed pages */ }
     }
   } finally {
     await pdf.destroy();
@@ -156,14 +186,11 @@ async function extractPageImages(buffer: ArrayBuffer, onProgress?: ProgressCallb
   return { images, regions, pageHasVisuals };
 }
 
-// Density grid dimensions used for vector region clustering.
+// ── Vector region detection ────────────────────────────────────────────────
+
 const VGRID_COLS = 20;
 const VGRID_ROWS = 20;
 
-// Convert a density grid (each cell = 0 or 1) into normalized ImageRegions by
-// running a BFS connected-component pass.  This lets many small path primitives
-// (bars of a bar chart, cells of a table, arrows of a flowchart) accumulate
-// into a single labelled cluster before size thresholds are applied.
 function vectorRegionsFromGrid(grid: Uint8Array): ImageRegion[] {
   const visited = new Uint8Array(VGRID_ROWS * VGRID_COLS);
   const regions: ImageRegion[] = [];
@@ -195,10 +222,8 @@ function vectorRegionsFromGrid(grid: Uint8Array): ImageRegion[] {
         }
       }
       regions.push({
-        x: minC * cellW,
-        y: minR * cellH,
-        w: (maxC - minC + 1) * cellW,
-        h: (maxR - minR + 1) * cellH,
+        x: minC * cellW, y: minR * cellH,
+        w: (maxC - minC + 1) * cellW, h: (maxR - minR + 1) * cellH,
         source: "vector" as const,
       });
     }
@@ -206,63 +231,41 @@ function vectorRegionsFromGrid(grid: Uint8Array): ImageRegion[] {
   return regions;
 }
 
-// Walks PDF.js operator list to find embedded raster images AND vector-drawn
-// visual content (charts, tables, diagrams) and returns their bounding boxes
-// in normalized (0..1) coordinates with origin at top-left.
-// Raster regions: per-XObject bbox via CTM transform.
-// Vector regions: density-grid clustering so many small primitives (bars of
-// a bar chart, cells of a table, strokes of a flowchart) merge into a single
-// connected region before size thresholds are applied.
-async function detectPageImageRegions(
-  pdf: Awaited<ReturnType<typeof loadPdf>>,
-  pageNumber: number,
-): Promise<ImageRegion[]> {
+async function detectPageImageRegions(pdf: PDFDoc, pageNumber: number): Promise<ImageRegion[]> {
+  const pdfjsLib = await getPdfjsLib();
   const page = await pdf.getPage(pageNumber);
   try {
     const viewport = page.getViewport({ scale: 1 });
     const ops = await page.getOperatorList();
-    const OPS = pdfjsLib.OPS as Record<string, number>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const OPS = (pdfjsLib as any).OPS as Record<string, number>;
 
     const imageOpCodes = new Set<number>([
-      OPS.paintImageXObject,
-      OPS.paintInlineImageXObject,
-      OPS.paintImageMaskXObject,
-      OPS.paintImageXObjectRepeat,
-      OPS.paintImageMaskXObjectGroup,
-      OPS.paintImageMaskXObjectRepeat,
-      OPS.paintJpegXObject,
+      OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject,
+      OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObjectGroup,
+      OPS.paintImageMaskXObjectRepeat, OPS.paintJpegXObject,
     ].filter((v) => typeof v === "number"));
 
-    // Vector paint ops — include fill AND stroke so flowcharts, decision trees,
-    // and line-art tables (often stroke-only) are also detected.
     const paintOpCodes = new Set<number>([
       OPS.fill, OPS.eoFill, OPS.fillStroke, OPS.eoFillStroke, OPS.stroke,
     ].filter((v): v is number => typeof v === "number"));
 
     const multiply = (a: number[], b: number[]): number[] => [
-      a[0] * b[0] + a[2] * b[1],
-      a[1] * b[0] + a[3] * b[1],
-      a[0] * b[2] + a[2] * b[3],
-      a[1] * b[2] + a[3] * b[3],
-      a[0] * b[4] + a[2] * b[5] + a[4],
-      a[1] * b[4] + a[3] * b[5] + a[5],
+      a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+      a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+      a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5],
     ];
     const tx = (m: number[], x: number, y: number): [number, number] => [
-      m[0] * x + m[2] * y + m[4],
-      m[1] * x + m[3] * y + m[5],
+      m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5],
     ];
 
     const pageW = viewport.width;
     const pageH = viewport.height;
-
-    // Raster regions are stored individually (one per image XObject) and merged later.
     const rasterOut: ImageRegion[] = [];
-    // Vector density grid — cells are marked as path operations are painted.
     const vGrid = new Uint8Array(VGRID_ROWS * VGRID_COLS);
 
     const markGrid = (pts: [number, number][]) => {
       for (const [px, py] of pts) {
-        // Convert PDF user-space y (y-up) to normalized y-down for the grid.
         const normX = px / pageW;
         const normY = 1 - py / pageH;
         const col = Math.min(VGRID_COLS - 1, Math.max(0, Math.floor(normX * VGRID_COLS)));
@@ -278,66 +281,35 @@ async function detectPageImageRegions(
     for (let i = 0; i < ops.fnArray.length; i++) {
       const fn = ops.fnArray[i];
       const args = ops.argsArray[i];
-      if (fn === OPS.save) {
-        stack.push(ctm.slice());
-      } else if (fn === OPS.restore) {
-        ctm = stack.pop() ?? ctm;
-        pathPoints = [];
-      } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
-        ctm = multiply(ctm, args as number[]);
-      } else if (fn === OPS.moveTo && Array.isArray(args) && args.length >= 2) {
-        pathPoints.push(tx(ctm, args[0] as number, args[1] as number));
-      } else if (fn === OPS.lineTo && Array.isArray(args) && args.length >= 2) {
-        pathPoints.push(tx(ctm, args[0] as number, args[1] as number));
-      } else if (fn === OPS.curveTo && Array.isArray(args) && args.length >= 6) {
-        pathPoints.push(tx(ctm, args[4] as number, args[5] as number));
-      } else if (fn === OPS.rectangle && Array.isArray(args) && args.length >= 4) {
+      if (fn === OPS.save) { stack.push(ctm.slice()); }
+      else if (fn === OPS.restore) { ctm = stack.pop() ?? ctm; pathPoints = []; }
+      else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) { ctm = multiply(ctm, args as number[]); }
+      else if (fn === OPS.moveTo && Array.isArray(args) && args.length >= 2) { pathPoints.push(tx(ctm, args[0] as number, args[1] as number)); }
+      else if (fn === OPS.lineTo && Array.isArray(args) && args.length >= 2) { pathPoints.push(tx(ctm, args[0] as number, args[1] as number)); }
+      else if (fn === OPS.curveTo && Array.isArray(args) && args.length >= 6) { pathPoints.push(tx(ctm, args[4] as number, args[5] as number)); }
+      else if (fn === OPS.rectangle && Array.isArray(args) && args.length >= 4) {
         const [rx, ry, rw, rh] = args as number[];
-        pathPoints.push(
-          tx(ctm, rx, ry),
-          tx(ctm, rx + rw, ry),
-          tx(ctm, rx, ry + rh),
-          tx(ctm, rx + rw, ry + rh),
-        );
+        pathPoints.push(tx(ctm, rx, ry), tx(ctm, rx + rw, ry), tx(ctm, rx, ry + rh), tx(ctm, rx + rw, ry + rh));
       } else if (paintOpCodes.has(fn)) {
-        // On any paint op, mark the density grid with all accumulated path points.
-        // This aggregates small primitives (individual bars, cells, arrows) across
-        // the whole page so connected-component labelling can cluster them correctly.
         if (pathPoints.length >= 2) markGrid(pathPoints);
         pathPoints = [];
       } else if (imageOpCodes.has(fn)) {
-        // PDF image XObjects are drawn into the unit square (0,0)-(1,1) under CTM.
-        const corners: [number, number][] = [
-          tx(ctm, 0, 0), tx(ctm, 1, 0), tx(ctm, 0, 1), tx(ctm, 1, 1),
-        ];
-        const xs = corners.map((p) => p[0]);
-        const ys = corners.map((p) => p[1]);
+        const corners: [number, number][] = [tx(ctm, 0, 0), tx(ctm, 1, 0), tx(ctm, 0, 1), tx(ctm, 1, 1)];
+        const xs = corners.map(p => p[0]);
+        const ys = corners.map(p => p[1]);
         const minX = Math.min(...xs), maxX = Math.max(...xs);
         const minY = Math.min(...ys), maxY = Math.max(...ys);
         const r: ImageRegion = {
-          x: Math.max(0, Math.min(1, minX / pageW)),
-          y: Math.max(0, Math.min(1, 1 - maxY / pageH)),
-          w: Math.max(0, Math.min(1, (maxX - minX) / pageW)),
-          h: Math.max(0, Math.min(1, (maxY - minY) / pageH)),
+          x: Math.max(0, Math.min(1, minX / pageW)), y: Math.max(0, Math.min(1, 1 - maxY / pageH)),
+          w: Math.max(0, Math.min(1, (maxX - minX) / pageW)), h: Math.max(0, Math.min(1, (maxY - minY) / pageH)),
           source: "raster",
         };
-        // Keep only non-trivial raster images (skip 1px decorations / icons).
         if (r.w >= 0.04 && r.h >= 0.04) rasterOut.push(r);
       }
     }
 
-    // Derive vector regions from density grid via connected-component labelling.
     const vectorRegions = vectorRegionsFromGrid(vGrid);
-
-    // Combine: merge raster XObjects, then append vector clusters.
-    // Apply a unified minimum size gate after all merging — meaningful visuals
-    // should occupy at least 8% width × 6% height of the page.
-    const combined = [
-      ...mergeRegions(rasterOut),
-      ...vectorRegions,
-    ].filter(r => r.w >= 0.08 && r.h >= 0.06);
-
-    return combined;
+    return [...mergeRegions(rasterOut), ...vectorRegions].filter(r => r.w >= 0.08 && r.h >= 0.06);
   } finally {
     page.cleanup();
   }
@@ -345,7 +317,7 @@ async function detectPageImageRegions(
 
 function mergeRegions(regions: ImageRegion[]): ImageRegion[] {
   if (regions.length <= 1) return regions;
-  const items = regions.map((r) => ({ ...r, used: false }));
+  const items = regions.map(r => ({ ...r, used: false }));
   const merged: ImageRegion[] = [];
   for (let i = 0; i < items.length; i++) {
     if (items[i].used) continue;
@@ -356,31 +328,18 @@ function mergeRegions(regions: ImageRegion[]): ImageRegion[] {
       changed = false;
       for (let j = 0; j < items.length; j++) {
         if (items[j].used) continue;
-        const a = cur;
-        const b = items[j];
-        const ax2 = a.x + a.w;
-        const ay2 = a.y + a.h;
-        const bx2 = b.x + b.w;
-        const by2 = b.y + b.h;
+        const a = cur, b = items[j];
+        const ax2 = a.x + a.w, ay2 = a.y + a.h, bx2 = b.x + b.w, by2 = b.y + b.h;
         const overlapX = Math.max(0, Math.min(ax2, bx2) - Math.max(a.x, b.x));
         const overlapY = Math.max(0, Math.min(ay2, by2) - Math.max(a.y, b.y));
         const overlapArea = overlapX * overlapY;
-        const aArea = a.w * a.h;
-        const bArea = b.w * b.h;
-        const minArea = Math.min(aArea, bArea);
-        // Merge if they overlap meaningfully OR are adjacent (gap < 2% on
-        // each axis where the other axis already overlaps).
+        const minArea = Math.min(a.w * a.h, b.w * b.h);
         const adjacent =
-          overlapY > 0 && Math.max(a.x, b.x) - Math.min(ax2, bx2) <= 0.02 &&
-          Math.max(a.x, b.x) - Math.min(ax2, bx2) >= -0.02 ||
-          overlapX > 0 && Math.max(a.y, b.y) - Math.min(ay2, by2) <= 0.02 &&
-          Math.max(a.y, b.y) - Math.min(ay2, by2) >= -0.02;
+          (overlapY > 0 && Math.abs(Math.max(a.x, b.x) - Math.min(ax2, bx2)) <= 0.02) ||
+          (overlapX > 0 && Math.abs(Math.max(a.y, b.y) - Math.min(ay2, by2)) <= 0.02);
         if (overlapArea / Math.max(minArea, 1e-6) > 0.2 || adjacent) {
-          const x = Math.min(a.x, b.x);
-          const y = Math.min(a.y, b.y);
-          const w = Math.max(ax2, bx2) - x;
-          const h = Math.max(ay2, by2) - y;
-          cur = { x, y, w, h };
+          const x = Math.min(a.x, b.x), y = Math.min(a.y, b.y);
+          cur = { x, y, w: Math.max(ax2, bx2) - x, h: Math.max(ay2, by2) - y };
           items[j].used = true;
           changed = true;
         }
@@ -391,15 +350,11 @@ function mergeRegions(regions: ImageRegion[]): ImageRegion[] {
   return merged;
 }
 
+// ── OCR ────────────────────────────────────────────────────────────────────
+
 async function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => {
-      if (blob) {
-        resolve(blob);
-      } else {
-        reject(new Error("Could not render PDF page for OCR."));
-      }
-    }, "image/png");
+    canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("Could not render PDF page for OCR.")), "image/png");
   });
 }
 
@@ -408,6 +363,7 @@ async function extractClientOcrText(
   onProgress?: ProgressCallback,
 ): Promise<{ text: string; pageTexts: string[] }> {
   const pdf = await loadPdf(buffer);
+  const createWorker = await getDynamicCreateWorker();
   const worker = await createWorker("eng");
   const pageTexts: string[] = [];
 
@@ -416,20 +372,13 @@ async function extractClientOcrText(
       onProgress?.(`OCR page ${pageNumber}/${pdf.numPages}…`);
       const page = await pdf.getPage(pageNumber);
       const baseViewport = page.getViewport({ scale: 1 });
-      const scale = Math.max(
-        1,
-        Math.min(2, MAX_OCR_DIMENSION / Math.max(baseViewport.width, baseViewport.height)),
-      );
+      const scale = Math.max(1, Math.min(2, MAX_OCR_DIMENSION / Math.max(baseViewport.width, baseViewport.height)));
       const viewport = page.getViewport({ scale });
       const canvas = document.createElement("canvas");
       canvas.width = Math.ceil(viewport.width);
       canvas.height = Math.ceil(viewport.height);
       const context = canvas.getContext("2d");
-
-      if (!context) {
-        throw new Error("Could not prepare OCR canvas.");
-      }
-
+      if (!context) throw new Error("Could not prepare OCR canvas.");
       await page.render({ canvasContext: context, canvas, viewport }).promise;
       const image = await canvasToBlob(canvas);
       const { data } = await worker.recognize(image);
@@ -446,6 +395,8 @@ async function extractClientOcrText(
   return { text: normalizeText(pageTexts.join("\n")), pageTexts };
 }
 
+// ── Server extraction ──────────────────────────────────────────────────────
+
 async function extractServerText(
   buffer: ArrayBuffer,
   onProgress?: ProgressCallback,
@@ -455,18 +406,13 @@ async function extractServerText(
   const formData = new FormData();
   formData.append("file", blob, "upload.pdf");
 
-  const response = await fetch(SERVER_EXTRACT_URL, {
-    method: "POST",
-    body: formData,
-  });
-
-  const data = await response.json().catch(() => null) as { text?: unknown; pageTexts?: unknown; pageHasVisuals?: unknown; error?: unknown; method?: unknown } | null;
+  const response = await fetch(SERVER_EXTRACT_URL, { method: "POST", body: formData });
+  const data = await response.json().catch(() => null) as { text?: unknown; pageTexts?: unknown; pageHasVisuals?: unknown; error?: unknown } | null;
 
   if (!response.ok) {
     const error = typeof data?.error === "string" ? data.error : "Server PDF extraction failed.";
     throw new Error(error);
   }
-
   if (!data || typeof data.text !== "string" || data.text.trim().length <= MIN_TEXT_LENGTH) {
     throw new Error("No readable text found in this PDF.");
   }
@@ -474,7 +420,6 @@ async function extractServerText(
   const serverPageTexts = Array.isArray(data.pageTexts)
     ? (data.pageTexts as unknown[]).filter((t): t is string => typeof t === "string").map(normalizeText)
     : [];
-
   const serverPageHasVisuals = Array.isArray(data.pageHasVisuals)
     ? (data.pageHasVisuals as unknown[]).map(Boolean)
     : undefined;
@@ -482,9 +427,10 @@ async function extractServerText(
   return { text: normalizeText(data.text), pageTexts: serverPageTexts, pageHasVisuals: serverPageHasVisuals };
 }
 
+// ── Public API ─────────────────────────────────────────────────────────────
+
 export async function extractPdfText(buffer: ArrayBuffer, onProgress?: ProgressCallback): Promise<string> {
-  const result = await extractPdf(buffer, onProgress);
-  return result.text;
+  return (await extractPdf(buffer, onProgress)).text;
 }
 
 export async function extractPdf(buffer: ArrayBuffer, onProgress?: ProgressCallback): Promise<PdfExtractionResult> {
@@ -496,13 +442,8 @@ export async function extractPdf(buffer: ArrayBuffer, onProgress?: ProgressCallb
   if (!isLargeFile) {
     try {
       const embedded = await extractEmbeddedText(buffer, onProgress);
-      if (embedded.text.length > MIN_TEXT_LENGTH) {
-        text = embedded.text;
-        pageTexts = embedded.pageTexts;
-      }
-    } catch {
-      // fall through to server
-    }
+      if (embedded.text.length > MIN_TEXT_LENGTH) { text = embedded.text; pageTexts = embedded.pageTexts; }
+    } catch { /* fall through */ }
   } else {
     onProgress?.("Large file detected — using server extraction…");
   }
@@ -510,27 +451,16 @@ export async function extractPdf(buffer: ArrayBuffer, onProgress?: ProgressCallb
   if (!text) {
     try {
       const server = await extractServerText(buffer, onProgress);
-      text = server.text;
-      pageTexts = server.pageTexts;
-      serverPageHasVisuals = server.pageHasVisuals;
+      text = server.text; pageTexts = server.pageTexts; serverPageHasVisuals = server.pageHasVisuals;
     } catch (serverError) {
       if (!isLargeFile) {
         onProgress?.("Server unavailable, trying local OCR…");
         try {
           const ocr = await extractClientOcrText(buffer, onProgress);
-          if (ocr.text.length > MIN_TEXT_LENGTH) {
-            text = ocr.text;
-            pageTexts = ocr.pageTexts;
-          }
-        } catch {
-          // swallow
-        }
+          if (ocr.text.length > MIN_TEXT_LENGTH) { text = ocr.text; pageTexts = ocr.pageTexts; }
+        } catch { /* swallow */ }
       }
-      if (!text) {
-        throw serverError instanceof Error
-          ? serverError
-          : new Error("No readable text found in this PDF.");
-      }
+      if (!text) throw serverError instanceof Error ? serverError : new Error("No readable text found in this PDF.");
     }
   }
 
@@ -540,11 +470,8 @@ export async function extractPdf(buffer: ArrayBuffer, onProgress?: ProgressCallb
   let pageHasVisuals: boolean[] = [];
   try {
     const result = await extractPageImages(buffer, onProgress);
-    pageImages = result.images;
-    pageImageRegions = result.regions;
-    pageHasVisuals = result.pageHasVisuals;
+    pageImages = result.images; pageImageRegions = result.regions; pageHasVisuals = result.pageHasVisuals;
   } catch {
-    // images are best-effort; fall back to server's visual detection if available
     pageHasVisuals = serverPageHasVisuals ?? [];
   }
 
@@ -554,30 +481,17 @@ export async function extractPdf(buffer: ArrayBuffer, onProgress?: ProgressCallb
 export function isPdfFile(file: File): boolean {
   return file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
 }
-
 export function isTextFile(file: File): boolean {
   return file.type === "text/plain" || file.name.toLowerCase().endsWith(".txt");
 }
-
 export function isImageFile(file: File): boolean {
-  return (
-    file.type.startsWith("image/") ||
-    /\.(jpe?g|png|webp|gif|bmp|tiff?)$/i.test(file.name)
-  );
+  return file.type.startsWith("image/") || /\.(jpe?g|png|webp|gif|bmp|tiff?)$/i.test(file.name);
 }
-
 export function isPptxFile(file: File): boolean {
-  return (
-    file.type === "application/vnd.openxmlformats-officedocument.presentationml.presentation" ||
-    file.name.toLowerCase().endsWith(".pptx")
-  );
+  return file.type === "application/vnd.openxmlformats-officedocument.presentationml.presentation" || file.name.toLowerCase().endsWith(".pptx");
 }
-
 export function isDocxFile(file: File): boolean {
-  return (
-    file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
-    file.name.toLowerCase().endsWith(".docx")
-  );
+  return file.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document" || file.name.toLowerCase().endsWith(".docx");
 }
 
 export async function extractImage(file: File): Promise<PdfExtractionResult> {
@@ -587,18 +501,10 @@ export async function extractImage(file: File): Promise<PdfExtractionResult> {
     reader.onerror = reject;
     reader.readAsDataURL(file);
   });
-  return {
-    text: `Image file: ${file.name}`,
-    pageImages: [dataUrl],
-    pageTexts: [`Image file: ${file.name}`],
-    pageImageRegions: [[]],
-  };
+  return { text: `Image file: ${file.name}`, pageImages: [dataUrl], pageTexts: [`Image file: ${file.name}`], pageImageRegions: [[]] };
 }
 
-export async function extractOffice(
-  file: File,
-  onProgress?: ProgressCallback,
-): Promise<PdfExtractionResult> {
+export async function extractOffice(file: File, onProgress?: ProgressCallback): Promise<PdfExtractionResult> {
   onProgress?.("Sending to server for extraction…");
   const formData = new FormData();
   formData.append("file", file);

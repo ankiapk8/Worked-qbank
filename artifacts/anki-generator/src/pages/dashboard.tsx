@@ -28,7 +28,7 @@ import {
 } from "@/lib/study-stats";
 import { getDashboardPlannerDueTodayCount } from "@/lib/study-planner/topics";
 import { getAllDeckTags, addDeckTag, removeDeckTag } from "@/lib/deck-tags";
-import { getTotalScheduledDueCount, getDueCountByDeckId, getReviewedCountByDeckId } from "@/lib/srs";
+import { getTotalScheduledDueCount, getBatchDueCounts, getBatchReviewedCounts } from "@/lib/srs";
 import type { Qbank } from "@workspace/api-client-react";
 import { AppDownloads } from "@/components/app-downloads";
 import { FeaturesShowcase } from "@/components/features-showcase";
@@ -178,11 +178,15 @@ export default function Dashboard() {
   const displayedDecks = isFiltering ? filteredDecks : filteredDecks.slice(0, 5);
 
   const recentDeckDueCounts = useMemo(() => {
+    // Single-pass batch reads — one SRS parse instead of 2×n individual parses
+    const deckIds = allDecks.map(d => d.id);
+    const dueCounts = getBatchDueCounts(deckIds);
+    const reviewedCounts = getBatchReviewedCounts(deckIds);
     const map = new Map<number, number>();
     for (const d of allDecks) {
-      const reviewedCount = getReviewedCountByDeckId(d.id);
+      const reviewedCount = reviewedCounts.get(d.id) ?? 0;
       if (reviewedCount === 0) continue;
-      const reviewedDue = getDueCountByDeckId(d.id);
+      const reviewedDue = dueCounts.get(d.id) ?? 0;
       const unseenNew = Math.max(0, (d.cardCount ?? 0) - reviewedCount);
       const total = reviewedDue + unseenNew;
       if (total > 0) map.set(d.id, total);
@@ -342,8 +346,8 @@ export default function Dashboard() {
             className="h-full"
           >
             <div
-              className="rounded-xl border bg-card/70 backdrop-blur-sm shadow-sm h-full hover:shadow-md transition-all overflow-hidden relative"
-              style={{ boxShadow: `inset 0 0 0 1px rgba(${glowRgb},0.12)` }}
+              className="rounded-xl border bg-card/70 backdrop-blur-sm shadow-card card-interactive h-full overflow-hidden relative"
+              style={{ boxShadow: `0 1px 3px hsl(var(--shadow-color)/0.08), 0 3px 8px hsl(var(--shadow-color)/0.10), inset 0 0 0 1px rgba(${glowRgb},0.14), inset 0 1px 0 rgba(255,255,255,0.07)` }}
             >
               {/* Shimmer sweep on mount */}
               <motion.div
@@ -377,7 +381,7 @@ export default function Dashboard() {
         transition={{ delay: 0.28, duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
       >
         {hasStudied ? (
-          <div className="relative rounded-xl border border-border/50 bg-card/70 backdrop-blur-sm shadow-sm overflow-hidden">
+          <div className="relative rounded-xl border border-border/50 bg-card/70 backdrop-blur-sm shadow-card overflow-hidden">
             <div className="absolute inset-0 pointer-events-none" style={{ background: "radial-gradient(circle at 5% 50%, rgba(52,211,153,0.07) 0%, transparent 55%)" }} />
             <div className="flex flex-col sm:flex-row sm:items-stretch divide-y sm:divide-y-0 sm:divide-x divide-border/40">
               <div className="flex items-center gap-3 px-5 py-4 flex-1">

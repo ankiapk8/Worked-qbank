@@ -71,11 +71,12 @@
 :root {
   --button-outline: rgba(0,0,0, .10);
   --badge-outline: rgba(0,0,0, .05);
-
   --opaque-button-border-intensity: -8;
-
   --elevate-1: rgba(0,0,0, .03);
   --elevate-2: rgba(0,0,0, .08);
+
+  /* Used as the base hue for all drop shadows in light mode */
+  --shadow-color: 150 35% 10%;
 
   --background: 40 33% 98%;
   --foreground: 150 40% 15%;
@@ -116,14 +117,17 @@
   --app-font-serif: 'Instrument Serif', Georgia, serif;
   --app-font-mono: 'Space Mono', Menlo, monospace;
   --radius: 0.75rem;
-  --shadow-2xs: 0px 2px 0px 0px hsl(150 40% 15% / 0.05);
-  --shadow-xs: 0px 2px 0px 0px hsl(150 40% 15% / 0.05);
-  --shadow-sm: 0px 2px 0px 0px hsl(150 40% 15% / 0.05), 0px 1px 2px -1px hsl(150 40% 15% / 0.05);
-  --shadow: 0px 2px 0px 0px hsl(150 40% 15% / 0.05), 0px 1px 2px -1px hsl(150 40% 15% / 0.05);
-  --shadow-md: 0px 2px 0px 0px hsl(150 40% 15% / 0.05), 0px 2px 4px -1px hsl(150 40% 15% / 0.05);
-  --shadow-lg: 0px 2px 0px 0px hsl(150 40% 15% / 0.05), 0px 4px 6px -1px hsl(150 40% 15% / 0.05);
-  --shadow-xl: 0px 2px 0px 0px hsl(150 40% 15% / 0.05), 0px 8px 10px -1px hsl(150 40% 15% / 0.05);
-  --shadow-2xl: 0px 2px 0px 0px hsl(150 40% 15% / 0.05);
+
+  /* ── Real multi-layer shadows (light mode) ── */
+  --shadow-2xs: 0 1px 1px hsl(var(--shadow-color)/0.06);
+  --shadow-xs:  0 1px 2px hsl(var(--shadow-color)/0.07), 0 1px 1px hsl(var(--shadow-color)/0.04);
+  --shadow-sm:  0 1px 3px hsl(var(--shadow-color)/0.08), 0 1px 2px hsl(var(--shadow-color)/0.06);
+  --shadow:     0 1px 3px hsl(var(--shadow-color)/0.08), 0 3px 8px  hsl(var(--shadow-color)/0.09);
+  --shadow-md:  0 2px 4px hsl(var(--shadow-color)/0.08), 0 4px 14px hsl(var(--shadow-color)/0.12);
+  --shadow-lg:  0 4px 8px hsl(var(--shadow-color)/0.08), 0 8px 24px hsl(var(--shadow-color)/0.13), 0 1px 0 hsl(var(--shadow-color)/0.04);
+  --shadow-xl:  0 8px 16px hsl(var(--shadow-color)/0.10), 0 16px 40px hsl(var(--shadow-color)/0.15);
+  --shadow-2xl: 0 16px 32px hsl(var(--shadow-color)/0.12), 0 32px 64px hsl(var(--shadow-color)/0.18);
+
   --tracking-normal: 0em;
   --spacing: 0.25rem;
 
@@ -139,11 +143,12 @@
 .dark {
   --button-outline: rgba(255,255,255, .12);
   --badge-outline: rgba(255,255,255, .07);
-
   --opaque-button-border-intensity: 9;
-
   --elevate-1: rgba(255,255,255, .05);
   --elevate-2: rgba(255,255,255, .10);
+
+  /* Pure black base for dark-mode drop shadows */
+  --shadow-color: 0 0% 0%;
 
   --background: 150 10% 16%;
   --foreground: 0 0% 97%;
@@ -180,14 +185,15 @@
   --chart-4: 200 50% 58%;
   --chart-5: 280 50% 62%;
 
-  --shadow-2xs: 0px 2px 0px 0px hsl(0 0% 0% / 0.2);
-  --shadow-xs: 0px 2px 0px 0px hsl(0 0% 0% / 0.2);
-  --shadow-sm: 0px 2px 0px 0px hsl(0 0% 0% / 0.2), 0px 1px 2px -1px hsl(0 0% 0% / 0.2);
-  --shadow: 0px 2px 0px 0px hsl(0 0% 0% / 0.2), 0px 1px 2px -1px hsl(0 0% 0% / 0.2);
-  --shadow-md: 0px 2px 0px 0px hsl(0 0% 0% / 0.2), 0px 2px 4px -1px hsl(0 0% 0% / 0.2);
-  --shadow-lg: 0px 2px 0px 0px hsl(0 0% 0% / 0.2), 0px 4px 6px -1px hsl(0 0% 0% / 0.2);
-  --shadow-xl: 0px 2px 0px 0px hsl(0 0% 0% / 0.2), 0px 8px 10px -1px hsl(0 0% 0% / 0.2);
-  --shadow-2xl: 0px 2px 0px 0px hsl(0 0% 0% / 0.2);
+  /* ── Real multi-layer shadows (dark mode — pure black base) ── */
+  --shadow-2xs: 0 1px 1px hsl(var(--shadow-color)/0.18);
+  --shadow-xs:  0 1px 2px hsl(var(--shadow-color)/0.22), 0 1px 1px hsl(var(--shadow-color)/0.14);
+  --shadow-sm:  0 1px 3px hsl(var(--shadow-color)/0.24), 0 1px 2px hsl(var(--shadow-color)/0.18);
+  --shadow:     0 1px 3px hsl(var(--shadow-color)/0.26), 0 3px 8px  hsl(var(--shadow-color)/0.28);
+  --shadow-md:  0 2px 4px hsl(var(--shadow-color)/0.24), 0 4px 14px hsl(var(--shadow-color)/0.34);
+  --shadow-lg:  0 4px 8px hsl(var(--shadow-color)/0.28), 0 8px 24px hsl(var(--shadow-color)/0.38), 0 1px 0 hsl(var(--shadow-color)/0.12);
+  --shadow-xl:  0 8px 16px hsl(var(--shadow-color)/0.32), 0 16px 40px hsl(var(--shadow-color)/0.44);
+  --shadow-2xl: 0 16px 32px hsl(var(--shadow-color)/0.38), 0 32px 64px hsl(var(--shadow-color)/0.50);
 }
 
 @layer base {
@@ -200,76 +206,39 @@
   }
 }
 
-/**
- * Using the elevate system.
- * Automatic contrast adjustment.
- *
- * <element className="hover-elevate" />
- * <element className="active-elevate-2" />
- *
- * // Using the tailwind utility when a data attribute is "on"
- * <element className="toggle-elevate data-[state=on]:toggle-elevated" />
- * // Or manually controlling the toggle state
- * <element className="toggle-elevate toggle-elevated" />
- *
- * Elevation systems have to handle many states.
- * - not-hovered, vs. hovered vs. active  (three mutually exclusive states)
- * - toggled or not
- * - focused or not (this is not handled with these utilities)
- *
- * Even without handling focused or not, this is six possible combinations that
- * need to be distinguished from eachother visually.
- */
 @layer utilities {
-
-  /* Hide ugly search cancel button in Chrome until we can style it properly */
+  /* Hide ugly search cancel button in Chrome */
   input[type="search"]::-webkit-search-cancel-button {
     @apply hidden;
   }
 
-  /* Placeholder styling for contentEditable div */
   [contenteditable][data-placeholder]:empty::before {
     content: attr(data-placeholder);
     color: hsl(var(--muted-foreground));
     pointer-events: none;
   }
 
-  /* .no-default-hover-elevate/no-default-active-elevate is an escape hatch so consumers of
-   * buttons/badges can remove the automatic brightness adjustment on interactions
-   * and program their own. */
   .no-default-hover-elevate {}
-
   .no-default-active-elevate {}
 
-
-  /**
-   * Toggleable backgrounds go behind the content. Hoverable/active goes on top.
-   * This way they can stack/compound. Both will overlap the parent's borders!
-   * So borders will be automatically adjusted both on toggle, and hover/active,
-   * and they will be compounded.
-   */
   .toggle-elevate::before,
   .toggle-elevate-2::before {
     content: "";
     pointer-events: none;
     position: absolute;
     inset: 0px;
-    /*border-radius: inherit;   match rounded corners */
     border-radius: inherit;
     z-index: -1;
-    /* sits behind content but above backdrop */
   }
 
   .toggle-elevate.toggle-elevated::before {
     background-color: var(--elevate-2);
   }
 
-  /* If there's a 1px border, adjust the inset so that it covers that parent's border */
   .border.toggle-elevate::before {
     inset: -1px;
   }
 
-  /* Does not work on elements with overflow:hidden! */
   .hover-elevate:not(.no-default-hover-elevate),
   .active-elevate:not(.no-default-active-elevate),
   .hover-elevate-2:not(.no-default-hover-elevate),
@@ -286,10 +255,8 @@
     pointer-events: none;
     position: absolute;
     inset: 0px;
-    /*border-radius: inherit;   match rounded corners */
     border-radius: inherit;
     z-index: 999;
-    /* sits in front of content */
   }
 
   .hover-elevate:hover:not(.no-default-hover-elevate)::after,
@@ -302,7 +269,6 @@
     background-color: var(--elevate-2);
   }
 
-  /* If there's a 1px border, adjust the inset so that it covers that parent's border */
   .border.hover-elevate:not(.no-hover-interaction-elevate)::after,
   .border.active-elevate:not(.no-active-interaction-elevate)::after,
   .border.hover-elevate-2:not(.no-hover-interaction-elevate)::after,
@@ -310,7 +276,72 @@
   .border.hover-elevate:not(.no-hover-interaction-elevate)::after {
     inset: -1px;
   }
+
+  /* ── 3D card utilities ─────────────────────────────────────────────── */
+
+  /* Base card shadow with top-edge inset highlight (simulates light source) */
+  .shadow-card {
+    box-shadow:
+      0 1px 3px hsl(var(--shadow-color)/0.08),
+      0 3px 8px hsl(var(--shadow-color)/0.10),
+      inset 0 1px 0 rgba(255,255,255,0.07);
+  }
+
+  /* Elevated card — used on hover for interactive cards */
+  .shadow-card-hover {
+    box-shadow:
+      0 4px 10px hsl(var(--shadow-color)/0.11),
+      0 10px 28px hsl(var(--shadow-color)/0.15),
+      inset 0 1px 0 rgba(255,255,255,0.10);
+  }
+
+  /* Lifted card — dialogs, popovers, dragging */
+  .shadow-lifted {
+    box-shadow:
+      0 8px 20px hsl(var(--shadow-color)/0.13),
+      0 20px 48px hsl(var(--shadow-color)/0.20),
+      inset 0 1px 0 rgba(255,255,255,0.12);
+  }
+
+  /* Interactive card — applies lift on hover automatically */
+  .card-interactive {
+    transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+                box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .card-interactive:hover {
+    transform: translateY(-2px);
+    box-shadow:
+      0 4px 10px hsl(var(--shadow-color)/0.11),
+      0 10px 28px hsl(var(--shadow-color)/0.15),
+      inset 0 1px 0 rgba(255,255,255,0.10);
+  }
+  .card-interactive:active {
+    transform: translateY(0);
+    box-shadow:
+      0 1px 3px hsl(var(--shadow-color)/0.08),
+      0 3px 8px hsl(var(--shadow-color)/0.10),
+      inset 0 1px 0 rgba(255,255,255,0.07);
+  }
+
+  /* Glass surface — frosted background for nav/overlays */
+  .glass {
+    background: hsl(var(--background)/0.88);
+    backdrop-filter: blur(24px) saturate(1.5);
+    -webkit-backdrop-filter: blur(24px) saturate(1.5);
+    border: 1px solid hsl(var(--border)/0.6);
+  }
+
+  /* Gradient text helper */
+  .text-gradient-primary {
+    background: linear-gradient(135deg, hsl(var(--primary)), hsl(var(--primary)/0.7));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
 }
+
+/* ── Animations ─────────────────────────────────────────────────────────── */
+
 @keyframes apk-shine {
   0% { transform: translateX(-150%) skewX(-20deg); }
   60% { transform: translateX(380%) skewX(-20deg); }
@@ -328,7 +359,14 @@
   animation: apk-pulse 2.4s ease-out infinite;
 }
 
-/* Global tactile press feedback for clickable surfaces */
+/* Pure-CSS ripple — zero React state, zero Framer Motion overhead */
+@keyframes _ripple-pop {
+  from { transform: scale(0); opacity: 0.55; }
+  to   { transform: scale(1); opacity: 0; }
+}
+
+/* ── Global tap/press feedback ─────────────────────────────────────────── */
+
 html {
   -webkit-tap-highlight-color: transparent;
 }
@@ -359,4 +397,3 @@ label:not([data-no-press]):active {
   transition-duration: 200ms;
   transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
-

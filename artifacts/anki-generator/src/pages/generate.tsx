@@ -257,7 +257,7 @@ export default function Generate() {
                 }}
                 whileHover={{ y: -4, transition: { duration: 0.2 } }}
               >
-                <Card className="h-full aspect-square border-border/50 shadow-sm hover:shadow-md hover:border-primary/30 transition-all bg-background/70 backdrop-blur-sm">
+                <Card className="h-full aspect-square border-border/50 shadow-card card-interactive hover:border-primary/30 bg-background/70 backdrop-blur-sm">
                   <CardContent className="p-4 sm:p-5 h-full flex flex-col">
                     <div
                       className={`h-10 w-10 rounded-lg ${bg} flex items-center justify-center mb-3`}

@@ -12,6 +12,37 @@ export type SrsCardState = {
   lastReviewedAt: string;
 };
 
+// ── In-memory cache ────────────────────────────────────────────────────────
+// Parsing localStorage JSON on every getDueCountByDeckId() call was O(n) per
+// deck. The cache is invalidated only when we write (saveSrsMap) so reads cost
+// a single parse per page lifecycle instead of one per deck card rendered.
+let _srsCache: Record<number, SrsCardState> | null = null;
+
+function getSrsMap(): Record<number, SrsCardState> {
+  if (_srsCache !== null) return _srsCache;
+  try {
+    const raw = localStorage.getItem(SRS_KEY);
+    _srsCache = raw ? (JSON.parse(raw) as Record<number, SrsCardState>) : {};
+  } catch {
+    _srsCache = {};
+  }
+  return _srsCache;
+}
+
+function saveSrsMap(map: Record<number, SrsCardState>): void {
+  _srsCache = map;
+  try {
+    localStorage.setItem(SRS_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+/** Force-clear the in-memory cache (e.g. after bulk import or storage events). */
+export function invalidateSrsCache(): void {
+  _srsCache = null;
+}
+
+// ── Algorithm ──────────────────────────────────────────────────────────────
+
 function ratingToQuality(rating: SrsRating): number {
   switch (rating) {
     case 1: return 1;
@@ -72,21 +103,7 @@ export function intervalLabel(days: number): string {
   return `${Math.round(days / 30)}mo`;
 }
 
-function getSrsMap(): Record<number, SrsCardState> {
-  try {
-    const raw = localStorage.getItem(SRS_KEY);
-    if (!raw) return {};
-    return JSON.parse(raw) as Record<number, SrsCardState>;
-  } catch {
-    return {};
-  }
-}
-
-function saveSrsMap(map: Record<number, SrsCardState>): void {
-  try {
-    localStorage.setItem(SRS_KEY, JSON.stringify(map));
-  } catch {}
-}
+// ── State accessors ────────────────────────────────────────────────────────
 
 export function getSrsState(cardId: number): SrsCardState | null {
   return getSrsMap()[cardId] ?? null;
@@ -134,8 +151,6 @@ export function getDueCardIds(cardIds: number[]): number[] {
  *   1. due     — reviewed at least once AND dueDate <= today
  *   2. unseen  — never reviewed (no SRS state or no lastReviewedAt)
  *   3. future  — reviewed at least once AND dueDate > today
- *
- * Concatenate due → unseen → future to get the optimal study order.
  */
 export function partitionCardsByDue(cardIds: number[]): {
   due: number[];
@@ -177,9 +192,8 @@ export function getDueDeckIds(): number[] {
 }
 
 /**
- * Returns the number of cards that have been reviewed at least once for a deck.
- * Used alongside getDueCountByDeckId to compute unseen/new card counts on pages
- * that only have the deck ID (e.g. dashboard), not the full card ID list.
+ * Returns the number of cards reviewed at least once for a deck.
+ * Reads from the in-memory cache — O(1) localStorage access per session.
  */
 export function getReviewedCountByDeckId(deckId: number): number {
   const map = getSrsMap();
@@ -188,10 +202,7 @@ export function getReviewedCountByDeckId(deckId: number): number {
 
 /**
  * Counts due cards for a deck by scanning the SRS map.
- * Only counts cards reviewed at least once (have lastReviewedAt) whose dueDate
- * is today or earlier. For a full "cards needing attention" count that also
- * includes new/unseen cards, combine with getReviewedCountByDeckId and
- * the deck's total cardCount (see dashboard.tsx recentDeckDueCounts).
+ * Reads from the in-memory cache — the map is parsed once per session.
  */
 export function getDueCountByDeckId(deckId: number): number {
   const map = getSrsMap();
@@ -215,4 +226,42 @@ export function getDaysUntilDue(cardId: number): number | null {
   const due = new Date(state.dueDate);
   due.setHours(0, 0, 0, 0);
   return Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+}
+
+/**
+ * Returns a single-pass batch of due counts for many decks at once.
+ * Use this instead of calling getDueCountByDeckId() in a loop to avoid
+ * O(n × m) scanning. Returns a Map<deckId, dueCount>.
+ */
+export function getBatchDueCounts(deckIds: number[]): Map<number, number> {
+  const map = getSrsMap();
+  const today = todayStr();
+  const idSet = new Set(deckIds);
+  const result = new Map<number, number>();
+  for (const id of deckIds) result.set(id, 0);
+
+  for (const s of Object.values(map)) {
+    if (idSet.has(s.deckId) && s.lastReviewedAt && s.dueDate <= today) {
+      result.set(s.deckId, (result.get(s.deckId) ?? 0) + 1);
+    }
+  }
+  return result;
+}
+
+/**
+ * Returns a single-pass batch of reviewed counts for many decks.
+ * Returns a Map<deckId, reviewedCount>.
+ */
+export function getBatchReviewedCounts(deckIds: number[]): Map<number, number> {
+  const map = getSrsMap();
+  const idSet = new Set(deckIds);
+  const result = new Map<number, number>();
+  for (const id of deckIds) result.set(id, 0);
+
+  for (const s of Object.values(map)) {
+    if (idSet.has(s.deckId) && s.lastReviewedAt) {
+      result.set(s.deckId, (result.get(s.deckId) ?? 0) + 1);
+    }
+  }
+  return result;
 }

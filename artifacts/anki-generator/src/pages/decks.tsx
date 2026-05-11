@@ -144,7 +144,7 @@ function QbankRow({
   const cardClass = [
     "cursor-pointer transition-all border",
     clampedDepth === 0
-      ? "border-border/50 bg-card/70 backdrop-blur-sm shadow-sm hover:border-violet-500/40 hover:shadow-md hover:shadow-violet-500/5"
+      ? "border-border/50 bg-card/70 backdrop-blur-sm shadow-card card-interactive hover:border-violet-500/50"
       : clampedDepth === 1
       ? "border-border/30 bg-muted/20 hover:border-violet-500/30 hover:shadow-sm"
       : "border-border/20 bg-muted/30 hover:border-violet-500/20",
@@ -290,8 +290,8 @@ function DeckRow({
     "cursor-pointer transition-all border",
     clampedDepth === 0
       ? isQbank
-        ? "border-border/50 border-l-2 border-l-violet-500/40 bg-card/70 backdrop-blur-sm shadow-sm hover:border-violet-500/50 hover:border-l-violet-500/70 hover:shadow-md hover:shadow-violet-500/5"
-        : "border-border/50 border-l-2 border-l-indigo-500/40 bg-card/70 backdrop-blur-sm shadow-sm hover:border-indigo-500/50 hover:border-l-indigo-500/70 hover:shadow-md hover:shadow-indigo-500/5"
+        ? "border-border/50 border-l-2 border-l-violet-500/40 bg-card/70 backdrop-blur-sm shadow-card card-interactive hover:border-violet-500/55 hover:border-l-violet-500/75"
+        : "border-border/50 border-l-2 border-l-indigo-500/40 bg-card/70 backdrop-blur-sm shadow-card card-interactive hover:border-indigo-500/55 hover:border-l-indigo-500/75"
       : clampedDepth === 1
       ? isQbank
         ? "border-border/30 border-l-2 border-l-violet-500/25 bg-muted/20 hover:border-violet-500/35 hover:shadow-sm"
