@@ -1,11 +1,13 @@
 import { Router, type IRouter } from "express";
 import { inArray } from "drizzle-orm";
-import { db, decksTable, cardsTable } from "@workspace/db";
+import { db, decksTable, cardsTable, qbanksTable, questionsTable } from "@workspace/db";
 
 const router: IRouter = Router();
 
-const FORMAT_VERSION = 2;
+const FORMAT_VERSION = 3;
 const BATCH_SIZE = 50;
+
+// ── Deck types ─────────────────────────────────────────────────────────────
 
 type ExportedCard = {
   front: string;
@@ -27,13 +29,36 @@ type ExportedNode = {
   subDecks: ExportedNode[];
 };
 
+// ── Qbank types ────────────────────────────────────────────────────────────
+
+type ExportedQuestion = {
+  front: string;
+  back: string;
+  choices: string | null;
+  correctIndex: number | null;
+  tags: string | null;
+  pageNumber: number | null;
+};
+
+type ExportedQbankNode = {
+  name: string;
+  description: string | null;
+  questions: ExportedQuestion[];
+  subBanks: ExportedQbankNode[];
+};
+
+// ── File wrapper ───────────────────────────────────────────────────────────
+
 type ExportedFile = {
   format: "ankigen-deck";
   version: number;
   exportedAt: string;
   root?: ExportedNode;
   roots?: ExportedNode[];
+  qbanks?: ExportedQbankNode[];
 };
+
+// ── Build helpers ──────────────────────────────────────────────────────────
 
 function buildNode(
   deckId: number,
@@ -62,6 +87,29 @@ function buildNode(
   };
 }
 
+function buildQbankNode(
+  qbankId: number,
+  allQbanks: (typeof qbanksTable.$inferSelect)[],
+  questionsByQbank: Map<number, (typeof questionsTable.$inferSelect)[]>
+): ExportedQbankNode {
+  const qb = allQbanks.find(q => q.id === qbankId)!;
+  const children = allQbanks.filter(q => q.parentId === qbankId);
+  const questions = questionsByQbank.get(qbankId) ?? [];
+  return {
+    name: qb.name,
+    description: qb.description ?? null,
+    questions: questions.map(q => ({
+      front: q.front,
+      back: q.back,
+      choices: q.choices ?? null,
+      correctIndex: q.correctIndex ?? null,
+      tags: q.tags ?? null,
+      pageNumber: q.pageNumber ?? null,
+    })),
+    subBanks: children.map(c => buildQbankNode(c.id, allQbanks, questionsByQbank)),
+  };
+}
+
 // ── CSV helpers ────────────────────────────────────────────────────────────
 
 function csvField(val: string | null | undefined): string {
@@ -83,13 +131,11 @@ function buildCsvRows(
   }
 }
 
-/** Parse a single CSV line, respecting RFC-4180 quoting. */
 function parseCsvLine(line: string): string[] {
   const fields: string[] = [];
   let i = 0;
   while (i <= line.length) {
     if (line[i] === '"') {
-      // Quoted field
       i++;
       let val = "";
       while (i < line.length) {
@@ -115,21 +161,50 @@ function parseCsvLine(line: string): string[] {
   return fields;
 }
 
-// ── JSON export ────────────────────────────────────────────────────────────
+// ── Deck descendant helper ─────────────────────────────────────────────────
+
+function descendantIds(
+  parentId: number,
+  allDecks: (typeof decksTable.$inferSelect)[]
+): number[] {
+  const direct = allDecks.filter(d => d.parentId === parentId).map(d => d.id);
+  return [...direct, ...direct.flatMap(id => descendantIds(id, allDecks))];
+}
+
+function qbankDescendantIds(
+  parentId: number,
+  allQbanks: (typeof qbanksTable.$inferSelect)[]
+): number[] {
+  const direct = allQbanks.filter(q => q.parentId === parentId).map(q => q.id);
+  return [...direct, ...direct.flatMap(id => qbankDescendantIds(id, allQbanks))];
+}
+
+// ── JSON export – entire library ───────────────────────────────────────────
 
 router.get("/export-all-json", async (_req, res, next): Promise<void> => {
   try {
-    const allDecks = await db.select().from(decksTable);
-    const topLevel = allDecks
+    const [allDecks, allQbanks] = await Promise.all([
+      db.select().from(decksTable),
+      db.select().from(qbanksTable),
+    ]);
+
+    const topDecks = allDecks
       .filter(d => d.parentId === null)
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    const topQbanks = allQbanks
+      .filter(q => q.parentId === null)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
 
-    if (topLevel.length === 0) {
+    if (topDecks.length === 0 && topQbanks.length === 0) {
       res.status(404).json({ error: "No decks to export." });
       return;
     }
 
-    const cards = await db.select().from(cardsTable).orderBy(cardsTable.createdAt);
+    const [cards, questions] = await Promise.all([
+      db.select().from(cardsTable).orderBy(cardsTable.createdAt),
+      db.select().from(questionsTable).orderBy(questionsTable.createdAt),
+    ]);
+
     const cardsByDeck = new Map<number, (typeof cardsTable.$inferSelect)[]>();
     for (const c of cards) {
       const list = cardsByDeck.get(c.deckId) ?? [];
@@ -137,11 +212,19 @@ router.get("/export-all-json", async (_req, res, next): Promise<void> => {
       cardsByDeck.set(c.deckId, list);
     }
 
+    const questionsByQbank = new Map<number, (typeof questionsTable.$inferSelect)[]>();
+    for (const q of questions) {
+      const list = questionsByQbank.get(q.qbankId) ?? [];
+      list.push(q);
+      questionsByQbank.set(q.qbankId, list);
+    }
+
     const file: ExportedFile = {
       format: "ankigen-deck",
       version: FORMAT_VERSION,
       exportedAt: new Date().toISOString(),
-      roots: topLevel.map(d => buildNode(d.id, allDecks, cardsByDeck)),
+      roots: topDecks.map(d => buildNode(d.id, allDecks, cardsByDeck)),
+      qbanks: topQbanks.map(q => buildQbankNode(q.id, allQbanks, questionsByQbank)),
     };
 
     const stamp = new Date().toISOString().slice(0, 10);
@@ -153,6 +236,8 @@ router.get("/export-all-json", async (_req, res, next): Promise<void> => {
   }
 });
 
+// ── JSON export – single deck ──────────────────────────────────────────────
+
 router.get("/decks/:id/export-json", async (req, res, next): Promise<void> => {
   const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const id = parseInt(raw, 10);
@@ -163,12 +248,7 @@ router.get("/decks/:id/export-json", async (req, res, next): Promise<void> => {
     const root = allDecks.find(d => d.id === id);
     if (!root) { res.status(404).json({ error: "Deck not found" }); return; }
 
-    function descendantIds(parentId: number): number[] {
-      const direct = allDecks.filter(d => d.parentId === parentId).map(d => d.id);
-      return [...direct, ...direct.flatMap(descendantIds)];
-    }
-
-    const allIds = [id, ...descendantIds(id)];
+    const allIds = [id, ...descendantIds(id, allDecks)];
     const cards = await db.select().from(cardsTable).where(inArray(cardsTable.deckId, allIds)).orderBy(cardsTable.createdAt);
 
     const cardsByDeck = new Map<number, (typeof cardsTable.$inferSelect)[]>();
@@ -194,7 +274,7 @@ router.get("/decks/:id/export-json", async (req, res, next): Promise<void> => {
   }
 });
 
-// ── CSV export ─────────────────────────────────────────────────────────────
+// ── CSV export – entire library ────────────────────────────────────────────
 
 router.get("/export-all-csv", async (_req, res, next): Promise<void> => {
   try {
@@ -229,6 +309,8 @@ router.get("/export-all-csv", async (_req, res, next): Promise<void> => {
   }
 });
 
+// ── CSV export – single deck ───────────────────────────────────────────────
+
 router.get("/decks/:id/export-csv", async (req, res, next): Promise<void> => {
   const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   const id = parseInt(raw, 10);
@@ -239,12 +321,7 @@ router.get("/decks/:id/export-csv", async (req, res, next): Promise<void> => {
     const root = allDecks.find(d => d.id === id);
     if (!root) { res.status(404).json({ error: "Deck not found" }); return; }
 
-    function descendantIds(parentId: number): number[] {
-      const direct = allDecks.filter(d => d.parentId === parentId).map(d => d.id);
-      return [...direct, ...direct.flatMap(descendantIds)];
-    }
-
-    const allIds = [id, ...descendantIds(id)];
+    const allIds = [id, ...descendantIds(id, allDecks)];
     const cards = await db.select().from(cardsTable).where(inArray(cardsTable.deckId, allIds)).orderBy(cardsTable.createdAt);
     const cardsByDeck = new Map<number, (typeof cardsTable.$inferSelect)[]>();
     for (const c of cards) {
@@ -269,7 +346,7 @@ router.get("/decks/:id/export-csv", async (req, res, next): Promise<void> => {
   }
 });
 
-// ── JSON import ────────────────────────────────────────────────────────────
+// ── Validation helpers ─────────────────────────────────────────────────────
 
 function isString(v: unknown): v is string {
   return typeof v === "string";
@@ -279,8 +356,6 @@ function validateNode(node: unknown, path: string): string | null {
   if (!node || typeof node !== "object") return `${path}: not an object`;
   const n = node as Record<string, unknown>;
   if (!isString(n.name) || n.name.trim() === "") return `${path}.name missing`;
-  if (n.description !== null && n.description !== undefined && !isString(n.description))
-    return `${path}.description must be string or null`;
   if (!Array.isArray(n.cards)) return `${path}.cards must be array`;
   if (!Array.isArray(n.subDecks)) return `${path}.subDecks must be array`;
   for (let i = 0; i < n.cards.length; i++) {
@@ -296,6 +371,27 @@ function validateNode(node: unknown, path: string): string | null {
   return null;
 }
 
+function validateQbankNode(node: unknown, path: string): string | null {
+  if (!node || typeof node !== "object") return `${path}: not an object`;
+  const n = node as Record<string, unknown>;
+  if (!isString(n.name) || n.name.trim() === "") return `${path}.name missing`;
+  if (!Array.isArray(n.questions)) return `${path}.questions must be array`;
+  const subBanks = Array.isArray(n.subBanks) ? n.subBanks : [];
+  for (let i = 0; i < (n.questions as unknown[]).length; i++) {
+    const q = (n.questions as Record<string, unknown>[])[i];
+    if (!q || typeof q !== "object") return `${path}.questions[${i}] not object`;
+    if (!isString(q.front)) return `${path}.questions[${i}].front missing`;
+    if (!isString(q.back)) return `${path}.questions[${i}].back missing`;
+  }
+  for (let i = 0; i < subBanks.length; i++) {
+    const err = validateQbankNode(subBanks[i], `${path}.subBanks[${i}]`);
+    if (err) return err;
+  }
+  return null;
+}
+
+// ── Import helpers ─────────────────────────────────────────────────────────
+
 async function importNode(
   node: ExportedNode,
   parentId: number | null
@@ -308,26 +404,24 @@ async function importNode(
   let deckCount = 1;
   let cardCount = 0;
 
-  if (node.cards.length > 0) {
-    for (let i = 0; i < node.cards.length; i += BATCH_SIZE) {
-      const batch = node.cards.slice(i, i + BATCH_SIZE);
-      await db.insert(cardsTable).values(
-        batch.map(c => ({
-          deckId: created.id,
-          front: c.front,
-          back: c.back,
-          tags: c.tags ?? undefined,
-          image: c.image ?? undefined,
-          sourceImage: c.sourceImage ?? undefined,
-          bbox: c.bbox ?? undefined,
-          cardType: c.cardType ?? undefined,
-          choices: c.choices ?? undefined,
-          correctIndex: typeof c.correctIndex === "number" ? c.correctIndex : undefined,
-          pageNumber: typeof c.pageNumber === "number" ? c.pageNumber : undefined,
-        }))
-      );
-      cardCount += batch.length;
-    }
+  for (let i = 0; i < node.cards.length; i += BATCH_SIZE) {
+    const batch = node.cards.slice(i, i + BATCH_SIZE);
+    await db.insert(cardsTable).values(
+      batch.map(c => ({
+        deckId: created.id,
+        front: c.front,
+        back: c.back,
+        tags: c.tags ?? undefined,
+        image: c.image ?? undefined,
+        sourceImage: c.sourceImage ?? undefined,
+        bbox: c.bbox ?? undefined,
+        cardType: c.cardType ?? undefined,
+        choices: c.choices ?? undefined,
+        correctIndex: typeof c.correctIndex === "number" ? c.correctIndex : undefined,
+        pageNumber: typeof c.pageNumber === "number" ? c.pageNumber : undefined,
+      }))
+    );
+    cardCount += batch.length;
   }
 
   for (const sub of node.subDecks) {
@@ -339,11 +433,52 @@ async function importNode(
   return { deckCount, cardCount };
 }
 
+async function importQbankNode(
+  node: ExportedQbankNode,
+  parentId: number | null
+): Promise<{ qbankCount: number; questionCount: number }> {
+  const [created] = await db
+    .insert(qbanksTable)
+    .values({ name: node.name, description: node.description ?? undefined, parentId: parentId ?? undefined })
+    .returning();
+
+  let qbankCount = 1;
+  let questionCount = 0;
+
+  const questions = node.questions ?? [];
+  for (let i = 0; i < questions.length; i += BATCH_SIZE) {
+    const batch = questions.slice(i, i + BATCH_SIZE);
+    await db.insert(questionsTable).values(
+      batch.map(q => ({
+        qbankId: created.id,
+        front: q.front,
+        back: q.back,
+        choices: q.choices ?? undefined,
+        correctIndex: typeof q.correctIndex === "number" ? q.correctIndex : undefined,
+        tags: q.tags ?? undefined,
+        pageNumber: typeof q.pageNumber === "number" ? q.pageNumber : undefined,
+      }))
+    );
+    questionCount += batch.length;
+  }
+
+  const subBanks: ExportedQbankNode[] = Array.isArray(node.subBanks) ? node.subBanks : [];
+  for (const sub of subBanks) {
+    const r = await importQbankNode(sub, created.id);
+    qbankCount += r.qbankCount;
+    questionCount += r.questionCount;
+  }
+
+  return { qbankCount, questionCount };
+}
+
+// ── JSON import ────────────────────────────────────────────────────────────
+
 router.post("/import-deck-json", async (req, res, next): Promise<void> => {
   try {
     const body = req.body as Record<string, unknown>;
     if (!body || body.format !== "ankigen-deck") {
-      res.status(400).json({ error: "Not a valid AnkiGen deck file." });
+      res.status(400).json({ error: "Not a valid AnkiGen deck file. Make sure you are uploading a .ankigen.json file exported from AnkiGen." });
       return;
     }
     if (typeof body.version !== "number" || body.version > FORMAT_VERSION) {
@@ -353,6 +488,7 @@ router.post("/import-deck-json", async (req, res, next): Promise<void> => {
       return;
     }
 
+    // ── Collect deck roots ──────────────────────────────────────────────
     let inputRoots: ExportedNode[];
     if (Array.isArray(body.roots)) {
       for (let i = 0; i < body.roots.length; i++) {
@@ -365,41 +501,79 @@ router.post("/import-deck-json", async (req, res, next): Promise<void> => {
       if (err) { res.status(400).json({ error: `Invalid file: ${err}` }); return; }
       inputRoots = [body.root as ExportedNode];
     } else {
-      res.status(400).json({ error: "File has no 'root' or 'roots' deck data." });
+      inputRoots = [];
+    }
+
+    // ── Collect qbank roots ─────────────────────────────────────────────
+    const inputQbanks: ExportedQbankNode[] = [];
+    if (Array.isArray(body.qbanks)) {
+      for (let i = 0; i < body.qbanks.length; i++) {
+        const err = validateQbankNode(body.qbanks[i], `qbanks[${i}]`);
+        if (err) { res.status(400).json({ error: `Invalid file: ${err}` }); return; }
+        inputQbanks.push(body.qbanks[i] as ExportedQbankNode);
+      }
+    }
+
+    if (inputRoots.length === 0 && inputQbanks.length === 0) {
+      res.status(400).json({ error: "File contains no decks or question banks to import." });
       return;
     }
 
-    if (inputRoots.length === 0) {
-      res.status(400).json({ error: "File contains no decks to import." });
-      return;
-    }
-
+    // ── Import decks ────────────────────────────────────────────────────
     const allDecks = await db.select({ name: decksTable.name, parentId: decksTable.parentId }).from(decksTable);
-    const topNames = new Set(allDecks.filter(d => d.parentId === null).map(d => d.name));
+    const topDeckNames = new Set(allDecks.filter(d => d.parentId === null).map(d => d.name));
 
     let totalDecks = 0;
     let totalCards = 0;
-    const importedNames: string[] = [];
+    const importedDeckNames: string[] = [];
 
     for (const root of inputRoots) {
       let importName = root.name;
-      if (topNames.has(importName)) {
+      if (topDeckNames.has(importName)) {
         let i = 2;
-        while (topNames.has(`${root.name} (${i})`)) i++;
+        while (topDeckNames.has(`${root.name} (${i})`)) i++;
         importName = `${root.name} (${i})`;
       }
-      topNames.add(importName);
+      topDeckNames.add(importName);
       const r = await importNode({ ...root, name: importName }, null);
       totalDecks += r.deckCount;
       totalCards += r.cardCount;
-      importedNames.push(importName);
+      importedDeckNames.push(importName);
     }
 
+    // ── Import qbanks ───────────────────────────────────────────────────
+    const allQbanks = await db.select({ name: qbanksTable.name, parentId: qbanksTable.parentId }).from(qbanksTable);
+    const topQbankNames = new Set(allQbanks.filter(q => q.parentId === null).map(q => q.name));
+
+    let totalQbanks = 0;
+    let totalQuestions = 0;
+    const importedQbankNames: string[] = [];
+
+    for (const qbRoot of inputQbanks) {
+      let importName = qbRoot.name;
+      if (topQbankNames.has(importName)) {
+        let i = 2;
+        while (topQbankNames.has(`${qbRoot.name} (${i})`)) i++;
+        importName = `${qbRoot.name} (${i})`;
+      }
+      topQbankNames.add(importName);
+      const r = await importQbankNode({ ...qbRoot, name: importName }, null);
+      totalQbanks += r.qbankCount;
+      totalQuestions += r.questionCount;
+      importedQbankNames.push(importName);
+    }
+
+    const allImportedNames = [...importedDeckNames, ...importedQbankNames];
+
     res.status(201).json({
-      importedName: importedNames.length === 1 ? importedNames[0] : `${importedNames.length} top-level decks`,
-      importedNames,
+      importedName: allImportedNames.length === 1
+        ? allImportedNames[0]
+        : `${allImportedNames.length} items`,
+      importedNames: allImportedNames,
       deckCount: totalDecks,
       cardCount: totalCards,
+      qbankCount: totalQbanks,
+      questionCount: totalQuestions,
     });
   } catch (err) {
     next(err);

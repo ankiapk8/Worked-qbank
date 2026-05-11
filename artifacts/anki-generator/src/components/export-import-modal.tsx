@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button";
 import {
   Package, FileJson, Download, Check,
   AlertCircle, Upload, Loader2, Table2,
-  ArrowUpDown, FileText,
+  ArrowUpDown, FileText, HardDrive,
 } from "lucide-react";
 import { apiUrl } from "@/lib/utils";
 import { cn } from "@/lib/utils";
@@ -22,11 +22,15 @@ type ImportPhase = "idle" | "dragging" | "preview" | "importing" | "success" | "
 interface FilePreview {
   name: string;
   format: "json" | "csv";
+  file: File;
+  fileSizeBytes: number;
+  // Parsed metadata (may be absent for large files)
   deckName?: string;
   deckCount?: number;
   cardCount?: number;
-  csvContent?: string;
-  jsonContent?: string;
+  qbankCount?: number;
+  questionCount?: number;
+  largeFile?: boolean; // skipped deep parsing
 }
 
 export interface ExportImportModalProps {
@@ -58,7 +62,7 @@ const FORMAT_DEFS = [
     id: "json" as const,
     label: "AnkiGen File",
     ext: ".json",
-    desc: "Full backup with images & metadata",
+    desc: "Full backup with images & question banks",
     Icon: FileJson,
     iconColor: "#60a5fa",
     accentClass: "border-blue-500 ring-blue-500/25",
@@ -72,7 +76,7 @@ const FORMAT_DEFS = [
     id: "csv" as const,
     label: "Spreadsheet",
     ext: ".csv",
-    desc: "For Excel, Sheets or plain Anki import",
+    desc: "For Excel, Google Sheets or plain Anki",
     Icon: Table2,
     iconColor: "#34d399",
     accentClass: "border-emerald-500 ring-emerald-500/25",
@@ -84,34 +88,69 @@ const FORMAT_DEFS = [
   },
 ] as const;
 
+/** Only read up to 20 MB for preview parsing; above that show file info only. */
+const LARGE_FILE_THRESHOLD = 20 * 1024 * 1024;
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function countCsvRows(csv: string): number {
-  const lines = csv.split(/\r?\n/).filter(l => l.trim());
-  return Math.max(0, lines.length - 1);
+  return Math.max(0, csv.split(/\r?\n/).filter(l => l.trim()).length - 1);
 }
 
 function extractJsonPreview(text: string): Partial<FilePreview> {
   try {
     const data = JSON.parse(text) as Record<string, unknown>;
     if (data.format !== "ankigen-deck") return {};
+
     let cardCount = 0;
     let deckCount = 0;
-    function walk(node: Record<string, unknown>) {
+    let qbankCount = 0;
+    let questionCount = 0;
+
+    function walkDeck(node: Record<string, unknown>) {
       deckCount++;
       if (Array.isArray(node.cards)) cardCount += node.cards.length;
-      if (Array.isArray(node.subDecks)) (node.subDecks as Record<string, unknown>[]).forEach(walk);
+      if (Array.isArray(node.subDecks)) (node.subDecks as Record<string, unknown>[]).forEach(walkDeck);
     }
+    function walkQbank(node: Record<string, unknown>) {
+      qbankCount++;
+      if (Array.isArray(node.questions)) questionCount += node.questions.length;
+      if (Array.isArray(node.subBanks)) (node.subBanks as Record<string, unknown>[]).forEach(walkQbank);
+    }
+
     const roots: Record<string, unknown>[] = Array.isArray(data.roots)
       ? (data.roots as Record<string, unknown>[])
       : data.root ? [data.root as Record<string, unknown>] : [];
-    roots.forEach(walk);
+    roots.forEach(walkDeck);
+
+    if (Array.isArray(data.qbanks)) {
+      (data.qbanks as Record<string, unknown>[]).forEach(walkQbank);
+    }
+
     const deckName = roots.length === 1
       ? (roots[0].name as string)
       : roots.length > 1
-      ? `${roots.length} decks`
+      ? `${roots.length} deck${roots.length !== 1 ? "s" : ""}`
       : undefined;
-    return { deckName, deckCount, cardCount };
+
+    return { deckName, deckCount: deckCount || undefined, cardCount: cardCount || undefined, qbankCount: qbankCount || undefined, questionCount: questionCount || undefined };
   } catch {
     return {};
+  }
+}
+
+/** For large files, read first 8 KB to extract the deck name only. */
+async function extractNameFromLargeJson(file: File): Promise<string | undefined> {
+  try {
+    const chunk = await file.slice(0, 8192).text();
+    const match = chunk.match(/"name"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+    return match ? match[1].replace(/\\"/g, '"') : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -132,6 +171,7 @@ export function ExportImportModal({
   const [importPhase, setImportPhase] = useState<ImportPhase>("idle");
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [importError, setImportError] = useState("");
+  const [importResult, setImportResult] = useState<{ deckCount: number; cardCount: number; qbankCount?: number; questionCount?: number } | null>(null);
 
   const importInputRef = useRef<HTMLInputElement>(null);
   const dragCounterRef = useRef(0);
@@ -150,6 +190,7 @@ export function ExportImportModal({
     setImportPhase("idle");
     setPreview(null);
     setImportError("");
+    setImportResult(null);
     dragCounterRef.current = 0;
   };
 
@@ -183,9 +224,7 @@ export function ExportImportModal({
       const safeName = exportLabel.replace(/[^a-z0-9_\-]/gi, "_");
 
       if (format === "apkg") {
-        const deckIds = deckId
-          ? [deckId]
-          : (libraryRootIds ?? []);
+        const deckIds = deckId ? [deckId] : (libraryRootIds ?? []);
         if (deckIds.length === 0) throw new Error("No decks to export.");
         resp = await fetch(apiUrl("api/export-apkg"), {
           method: "POST",
@@ -232,9 +271,9 @@ export function ExportImportModal({
   };
 
   const processFile = useCallback(async (file: File) => {
-    const ext = file.name.split(".").pop()?.toLowerCase();
-    const isJson = ext === "json" || file.name.endsWith(".ankigen.json");
-    const isCsv = ext === "csv";
+    const lower = file.name.toLowerCase();
+    const isJson = lower.endsWith(".json");
+    const isCsv = lower.endsWith(".csv");
 
     if (!isJson && !isCsv) {
       setImportError("Please drop a .ankigen.json or .csv file.");
@@ -242,16 +281,43 @@ export function ExportImportModal({
       return;
     }
 
-    const content = await file.text();
     const baseName = file.name.replace(/\.(ankigen\.json|json|csv)$/i, "");
 
     if (isJson) {
-      const extra = extractJsonPreview(content);
-      setPreview({ name: baseName, format: "json", jsonContent: content, ...extra });
+      if (file.size > LARGE_FILE_THRESHOLD) {
+        // Large file — only read first 8 KB for name extraction
+        const deckName = await extractNameFromLargeJson(file);
+        setPreview({
+          name: baseName,
+          format: "json",
+          file,
+          fileSizeBytes: file.size,
+          deckName,
+          largeFile: true,
+        });
+      } else {
+        const content = await file.text();
+        const extra = extractJsonPreview(content);
+        setPreview({
+          name: baseName,
+          format: "json",
+          file,
+          fileSizeBytes: file.size,
+          ...extra,
+        });
+      }
     } else {
+      const content = await file.text();
       const rowCount = countCsvRows(content);
-      setPreview({ name: baseName, format: "csv", csvContent: content, cardCount: rowCount });
+      setPreview({
+        name: baseName,
+        format: "csv",
+        file,
+        fileSizeBytes: file.size,
+        cardCount: rowCount,
+      });
     }
+
     setImportPhase("preview");
   }, []);
 
@@ -292,20 +358,20 @@ export function ExportImportModal({
       let resp: Response;
 
       if (preview.format === "json") {
-        if (!preview.jsonContent) throw new Error("File content not available.");
-        let parsed: unknown;
-        try { parsed = JSON.parse(preview.jsonContent); }
-        catch { throw new Error("That file isn't valid JSON."); }
+        // Send the File object directly as the request body — no memory copy needed.
+        // The browser streams it; Express reads the JSON body from the stream.
         resp = await fetch(apiUrl("api/import-deck-json"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(parsed),
+          body: preview.file,
         });
       } else {
+        // CSV: read content and send as JSON payload
+        const csvContent = await preview.file.text();
         resp = await fetch(apiUrl("api/import-deck-csv"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: preview.name, csv: preview.csvContent }),
+          body: JSON.stringify({ name: preview.name, csv: csvContent }),
         });
       }
 
@@ -314,6 +380,13 @@ export function ExportImportModal({
         throw new Error((err as { error?: string }).error ?? "Import failed.");
       }
 
+      const result = await resp.json() as { deckCount?: number; cardCount?: number; qbankCount?: number; questionCount?: number };
+      setImportResult({
+        deckCount: result.deckCount ?? 0,
+        cardCount: result.cardCount ?? 0,
+        qbankCount: result.qbankCount,
+        questionCount: result.questionCount,
+      });
       setImportPhase("success");
       onImportSuccess?.();
     } catch (err) {
@@ -539,7 +612,6 @@ export function ExportImportModal({
                       exit={{ opacity: 0, scale: 0.97 }}
                       transition={{ duration: 0.18 }}
                     >
-                      {/* Drop Zone */}
                       <div
                         className={cn(
                           "relative w-full rounded-2xl border-2 border-dashed transition-colors duration-200 cursor-pointer overflow-hidden",
@@ -565,41 +637,24 @@ export function ExportImportModal({
                           animate={{ rotateX: importPhase === "dragging" ? -42 : 0 }}
                           transition={{ type: "spring", stiffness: 260, damping: 22 }}
                         >
-                          <div
-                            className={cn(
-                              "w-full h-full rounded-t-2xl transition-colors duration-200",
-                              importPhase === "dragging"
-                                ? "bg-primary/10"
-                                : "bg-muted/30"
-                            )}
-                          />
+                          <div className={cn("w-full h-full rounded-t-2xl transition-colors duration-200", importPhase === "dragging" ? "bg-primary/10" : "bg-muted/30")} />
                           <div className="absolute inset-x-0 bottom-0 h-px bg-border/40" />
                         </motion.div>
 
                         <div className="relative z-10 flex flex-col items-center justify-center py-12 px-6 gap-4">
                           <motion.div
-                            animate={importPhase === "dragging"
-                              ? { scale: 1.12, y: -6 }
-                              : { scale: 1, y: 0 }}
+                            animate={importPhase === "dragging" ? { scale: 1.12, y: -6 } : { scale: 1, y: 0 }}
                             transition={{ type: "spring", stiffness: 300, damping: 20 }}
                             className={cn(
                               "h-14 w-14 rounded-2xl flex items-center justify-center shadow-sm transition-colors duration-200",
-                              importPhase === "dragging"
-                                ? "bg-primary/15 shadow-primary/20"
-                                : "bg-muted/60"
+                              importPhase === "dragging" ? "bg-primary/15 shadow-primary/20" : "bg-muted/60"
                             )}
                           >
-                            <Upload className={cn(
-                              "h-7 w-7 transition-colors duration-200",
-                              importPhase === "dragging" ? "text-primary" : "text-muted-foreground"
-                            )} />
+                            <Upload className={cn("h-7 w-7 transition-colors duration-200", importPhase === "dragging" ? "text-primary" : "text-muted-foreground")} />
                           </motion.div>
 
                           <div className="text-center">
-                            <p className={cn(
-                              "text-sm font-semibold transition-colors duration-200",
-                              importPhase === "dragging" ? "text-primary" : "text-foreground"
-                            )}>
+                            <p className={cn("text-sm font-semibold transition-colors duration-200", importPhase === "dragging" ? "text-primary" : "text-foreground")}>
                               {importPhase === "dragging" ? "Release to import" : "Drop your file here"}
                             </p>
                             <p className="text-xs text-muted-foreground mt-1">
@@ -608,22 +663,14 @@ export function ExportImportModal({
                           </div>
 
                           <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/20">
-                              .ankigen.json
-                            </span>
-                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
-                              .csv
-                            </span>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-500/12 text-blue-700 dark:text-blue-300 border border-blue-500/20">.ankigen.json</span>
+                            <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">.csv</span>
                           </div>
                         </div>
                       </div>
 
                       {importError && (
-                        <motion.p
-                          initial={{ opacity: 0, y: 4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          className="text-xs text-destructive flex items-center gap-1.5 mt-2"
-                        >
+                        <motion.p initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} className="text-xs text-destructive flex items-center gap-1.5 mt-2">
                           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                           {importError}
                         </motion.p>
@@ -640,13 +687,9 @@ export function ExportImportModal({
                       transition={{ type: "spring", stiffness: 380, damping: 26 }}
                       className="space-y-4"
                     >
-                      {/* File info card */}
                       <div className="rounded-2xl border border-border/60 bg-card/60 backdrop-blur-sm p-4">
                         <div className="flex items-start gap-3">
-                          <div className={cn(
-                            "h-10 w-10 rounded-xl flex items-center justify-center shrink-0",
-                            preview.format === "json" ? "bg-blue-500/12" : "bg-emerald-500/12"
-                          )}>
+                          <div className={cn("h-10 w-10 rounded-xl flex items-center justify-center shrink-0", preview.format === "json" ? "bg-blue-500/12" : "bg-emerald-500/12")}>
                             {preview.format === "json"
                               ? <FileJson className="h-5 w-5 text-blue-500" />
                               : <Table2 className="h-5 w-5 text-emerald-500" />
@@ -654,36 +697,53 @@ export function ExportImportModal({
                           </div>
                           <div className="flex-1 min-w-0">
                             <p className="text-sm font-semibold truncate">{preview.name}</p>
-                            <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                              <span className={cn(
-                                "text-[10px] font-bold px-1.5 py-0.5 rounded-full",
-                                preview.format === "json"
-                                  ? "bg-blue-500/12 text-blue-700 dark:text-blue-300"
-                                  : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                              )}>
+                            <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                              <span className={cn("text-[10px] font-bold px-1.5 py-0.5 rounded-full", preview.format === "json" ? "bg-blue-500/12 text-blue-700 dark:text-blue-300" : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300")}>
                                 {preview.format === "json" ? ".ankigen.json" : ".csv"}
                               </span>
+                              <span className="text-[10px] text-muted-foreground flex items-center gap-0.5">
+                                <HardDrive className="h-2.5 w-2.5" />
+                                {formatBytes(preview.fileSizeBytes)}
+                              </span>
                               {preview.deckName && (
-                                <span className="text-xs text-muted-foreground truncate">
-                                  "{preview.deckName}"
-                                </span>
+                                <span className="text-xs text-muted-foreground truncate">"{preview.deckName}"</span>
                               )}
                             </div>
                           </div>
                         </div>
 
-                        {(preview.deckCount !== undefined || preview.cardCount !== undefined) && (
-                          <div className="mt-3 pt-3 border-t border-border/40 flex gap-4">
-                            {preview.deckCount !== undefined && (
+                        {/* Stats */}
+                        {preview.largeFile ? (
+                          <div className="mt-3 pt-3 border-t border-border/40">
+                            <p className="text-xs text-muted-foreground flex items-center gap-1.5">
+                              <HardDrive className="h-3 w-3 shrink-0" />
+                              Large file — card count not shown. It will be imported in full.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="mt-3 pt-3 border-t border-border/40 flex gap-4 flex-wrap">
+                            {preview.deckCount !== undefined && preview.deckCount > 0 && (
                               <div className="text-center">
-                                <div className="text-lg font-bold font-serif text-foreground">{preview.deckCount}</div>
+                                <div className="text-lg font-bold font-serif">{preview.deckCount}</div>
                                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">deck{preview.deckCount !== 1 ? "s" : ""}</div>
                               </div>
                             )}
-                            {preview.cardCount !== undefined && (
+                            {preview.cardCount !== undefined && preview.cardCount > 0 && (
                               <div className="text-center">
-                                <div className="text-lg font-bold font-serif text-foreground">{preview.cardCount}</div>
+                                <div className="text-lg font-bold font-serif">{preview.cardCount}</div>
                                 <div className="text-[10px] text-muted-foreground uppercase tracking-wider">card{preview.cardCount !== 1 ? "s" : ""}</div>
+                              </div>
+                            )}
+                            {preview.qbankCount !== undefined && preview.qbankCount > 0 && (
+                              <div className="text-center">
+                                <div className="text-lg font-bold font-serif text-violet-600 dark:text-violet-400">{preview.qbankCount}</div>
+                                <div className="text-[10px] text-muted-foreground uppercase tracking-wider">q-bank{preview.qbankCount !== 1 ? "s" : ""}</div>
+                              </div>
+                            )}
+                            {preview.questionCount !== undefined && preview.questionCount > 0 && (
+                              <div className="text-center">
+                                <div className="text-lg font-bold font-serif text-violet-600 dark:text-violet-400">{preview.questionCount}</div>
+                                <div className="text-[10px] text-muted-foreground uppercase tracking-wider">question{preview.questionCount !== 1 ? "s" : ""}</div>
                               </div>
                             )}
                           </div>
@@ -691,33 +751,20 @@ export function ExportImportModal({
                       </div>
 
                       {importError && (
-                        <motion.p
-                          initial={{ opacity: 0, y: 4 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          className="text-xs text-destructive flex items-center gap-1.5"
-                        >
+                        <motion.p initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} className="text-xs text-destructive flex items-center gap-1.5">
                           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
                           {importError}
                         </motion.p>
                       )}
 
                       <div className="flex gap-2">
-                        <Button
-                          variant="outline"
-                          className="flex-1"
-                          onClick={resetImport}
-                          disabled={importPhase === "importing"}
-                        >
+                        <Button variant="outline" className="flex-1" onClick={resetImport} disabled={importPhase === "importing"}>
                           Choose different file
                         </Button>
-                        <Button
-                          className="flex-1 gap-2"
-                          onClick={handleImport}
-                          disabled={importPhase === "importing"}
-                        >
+                        <Button className="flex-1 gap-2" onClick={handleImport} disabled={importPhase === "importing"}>
                           {importPhase === "importing"
                             ? <><Loader2 className="h-4 w-4 animate-spin" /> Importing…</>
-                            : <><Upload className="h-4 w-4" /> Import Deck</>
+                            : <><Upload className="h-4 w-4" /> Import</>
                           }
                         </Button>
                       </div>
@@ -730,7 +777,7 @@ export function ExportImportModal({
                       initial={{ opacity: 0, scale: 0.95, y: 10 }}
                       animate={{ opacity: 1, scale: 1, y: 0 }}
                       transition={{ type: "spring", stiffness: 380, damping: 24 }}
-                      className="flex flex-col items-center justify-center py-10 gap-5"
+                      className="flex flex-col items-center justify-center py-8 gap-5"
                     >
                       <motion.div
                         className="h-16 w-16 rounded-2xl bg-emerald-500 flex items-center justify-center shadow-lg shadow-emerald-500/30"
@@ -741,32 +788,34 @@ export function ExportImportModal({
                         <Check className="h-8 w-8 text-white stroke-[2.5]" />
                       </motion.div>
                       <div className="text-center">
-                        <p className="text-base font-semibold text-foreground">Deck imported</p>
-                        {preview && (
-                          <p className="text-sm text-muted-foreground mt-1">
-                            "{preview.name}" added to your library
-                          </p>
+                        <p className="text-base font-semibold">Import complete</p>
+                        {importResult && (
+                          <div className="flex items-center justify-center gap-4 mt-3">
+                            {importResult.deckCount > 0 && (
+                              <div className="text-center">
+                                <div className="text-xl font-bold font-serif">{importResult.cardCount}</div>
+                                <div className="text-[10px] text-muted-foreground uppercase tracking-wider">flashcard{importResult.cardCount !== 1 ? "s" : ""}</div>
+                              </div>
+                            )}
+                            {importResult.qbankCount !== undefined && importResult.qbankCount > 0 && (
+                              <div className="text-center">
+                                <div className="text-xl font-bold font-serif text-violet-600 dark:text-violet-400">{importResult.questionCount}</div>
+                                <div className="text-[10px] text-muted-foreground uppercase tracking-wider">question{importResult.questionCount !== 1 ? "s" : ""}</div>
+                              </div>
+                            )}
+                          </div>
                         )}
+                        {preview && <p className="text-sm text-muted-foreground mt-2">"{preview.name}" added to your library</p>}
                       </div>
                       <div className="flex gap-2">
-                        <Button variant="outline" onClick={resetImport}>
-                          Import another
-                        </Button>
-                        <Button onClick={handleClose}>
-                          Done
-                        </Button>
+                        <Button variant="outline" onClick={resetImport}>Import another</Button>
+                        <Button onClick={handleClose}>Done</Button>
                       </div>
                     </motion.div>
                   )}
                 </AnimatePresence>
 
-                <input
-                  ref={importInputRef}
-                  type="file"
-                  accept=".json,.csv,application/json,text/csv"
-                  className="hidden"
-                  onChange={handleFileInput}
-                />
+                <input ref={importInputRef} type="file" accept=".json,.csv,application/json,text/csv" className="hidden" onChange={handleFileInput} />
               </motion.div>
             )}
           </AnimatePresence>
