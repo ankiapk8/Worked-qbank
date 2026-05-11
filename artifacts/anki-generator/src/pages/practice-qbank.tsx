@@ -14,6 +14,8 @@ import {
   RotateCcw, Stethoscope, BookOpen, Target, Sparkles,
   Clock, Bookmark, BookmarkCheck, Eye, AlertCircle, Flag,
   Filter, Play, BarChart2, Zap,
+  Brain, ClipboardList, Lightbulb, Activity, ListChecks,
+  Loader2, Copy, BookmarkPlus,
 } from "lucide-react";
 import {
   saveSession,
@@ -28,6 +30,10 @@ import {
   type QBankQuestionResult,
 } from "@/lib/study-stats";
 import type { Question } from "@workspace/api-client-react";
+import { Drawer } from "vaul";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import { apiUrl } from "@/lib/utils";
 
 const LETTER = ["A", "B", "C", "D", "E", "F"];
 
@@ -91,6 +97,126 @@ const filterLabel: Record<FilterMode, string> = {
   wrong: "Wrong Answers",
   flagged: "Flagged",
 };
+
+// ─── AI Explain ───────────────────────────────────────────────────────────────
+
+type ExplainMode = "full" | "revision" | "osce" | "brief" | "mnemonic" | "clinical";
+
+const EXPLAIN_LABELS: Record<ExplainMode, string> = {
+  full: "Full Explanation",
+  revision: "Revision Sheet",
+  osce: "OSCE Questions",
+  brief: "Answer Breakdown",
+  mnemonic: "Mnemonic",
+  clinical: "Clinical Pearls",
+};
+
+const LETTER_COLORS: Record<string, string> = {
+  A: "bg-sky-500", B: "bg-orange-500", C: "bg-purple-500",
+  D: "bg-pink-500", E: "bg-teal-500", F: "bg-amber-500",
+};
+
+function parseBriefText(text: string) {
+  const correctMatch = text.match(/✅\s*Correct answer:\s*([A-F])\.?\s+(.+?)(?:\n)([\s\S]*?)(?=\n?❌|$)/i);
+  const hasWrongSection = /❌/.test(text);
+  const wrongSection = hasWrongSection ? text.split(/❌[^\n]*\n?/)[1] ?? "" : "";
+  const correctLetter = correctMatch?.[1]?.toUpperCase() ?? "";
+  const correctText = correctMatch?.[2]?.trim() ?? "";
+  const correctReason = correctMatch?.[3]?.trim() ?? "";
+  const wrongItems = wrongSection
+    .split("\n")
+    .map(l => l.trim())
+    .filter(l => /^[A-F][.)]/i.test(l))
+    .map(l => {
+      const full = l.match(/^([A-F])[.)]\s+(.+?)\s+—\s+(.+)/i);
+      if (full) return { letter: full[1].toUpperCase(), text: full[2].trim(), reason: full[3].trim() };
+      const partial = l.match(/^([A-F])[.)]\s+(.+)/i);
+      if (partial) return { letter: partial[1].toUpperCase(), text: partial[2].trim(), reason: "" };
+      return null;
+    })
+    .filter((x): x is { letter: string; text: string; reason: string } => x !== null);
+  return { correctLetter, correctText, correctReason, wrongItems };
+}
+
+function BriefBreakdownView({ text, isStreaming }: { text: string; isStreaming: boolean }) {
+  const { correctLetter, correctText, correctReason, wrongItems } = parseBriefText(text);
+  const hasCorrect = correctLetter || correctText;
+  const hasWrong = wrongItems.length > 0;
+
+  if (!hasCorrect && isStreaming) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-3 py-8 text-muted-foreground">
+        <div className="h-8 w-8 rounded-full border-2 border-violet-200 border-t-violet-500 animate-spin" />
+        <p className="text-sm">Building answer breakdown…</p>
+      </div>
+    );
+  }
+
+  if (!hasCorrect && !isStreaming && text.length > 0) {
+    return <p className="text-sm text-muted-foreground whitespace-pre-wrap">{text}</p>;
+  }
+
+  return (
+    <div className="space-y-5 pb-2">
+      {hasCorrect && (
+        <div className="rounded-2xl border border-emerald-200 dark:border-emerald-800/60 bg-gradient-to-br from-emerald-50 via-emerald-50/60 to-white dark:from-emerald-950/40 dark:via-emerald-950/20 dark:to-transparent overflow-hidden shadow-sm">
+          <div className="px-4 pt-3.5 pb-2 flex items-center gap-2.5">
+            <div className="h-6 w-6 rounded-full bg-emerald-500 flex items-center justify-center shrink-0 shadow-sm">
+              <Check className="h-3.5 w-3.5 text-white stroke-[3]" />
+            </div>
+            <span className="text-xs font-bold text-emerald-700 dark:text-emerald-400 uppercase tracking-widest">Correct Answer</span>
+            {correctLetter && (
+              <span className={`ml-auto h-7 w-7 rounded-lg ${LETTER_COLORS[correctLetter] ?? "bg-emerald-500"} flex items-center justify-center text-white text-xs font-bold shadow-sm`}>
+                {correctLetter}
+              </span>
+            )}
+          </div>
+          <div className="px-4 pb-4 space-y-2">
+            {correctText && <p className="text-[15px] font-semibold text-foreground leading-snug">{correctText}</p>}
+            {correctReason ? (
+              <p className="text-sm text-emerald-800/80 dark:text-emerald-300/80 leading-relaxed border-t border-emerald-200/60 dark:border-emerald-800/40 pt-2 mt-2">{correctReason}</p>
+            ) : isStreaming ? (
+              <span className="inline-block w-1.5 h-3.5 bg-emerald-500/60 rounded-sm animate-pulse align-middle mt-1" />
+            ) : null}
+          </div>
+        </div>
+      )}
+      {hasWrong && (
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            <div className="h-px flex-1 bg-border/50" />
+            <span className="text-[10px] font-bold uppercase tracking-[0.12em] text-muted-foreground px-2">Why the others are wrong</span>
+            <div className="h-px flex-1 bg-border/50" />
+          </div>
+          {wrongItems.map((item, i) => (
+            <div key={i} className="rounded-xl border border-rose-100 dark:border-rose-900/40 bg-rose-50/50 dark:bg-rose-950/15 p-3.5 flex gap-3">
+              <div className="flex flex-col items-center gap-1.5 shrink-0 pt-0.5">
+                <span className={`h-5 w-5 rounded-md ${LETTER_COLORS[item.letter] ?? "bg-muted"} flex items-center justify-center text-white text-[10px] font-bold`}>{item.letter}</span>
+                <div className="h-4 w-4 rounded-full bg-rose-200 dark:bg-rose-800/60 flex items-center justify-center">
+                  <X className="h-2.5 w-2.5 text-rose-600 dark:text-rose-400 stroke-[2.5]" />
+                </div>
+              </div>
+              <div className="min-w-0 flex-1">
+                {item.text && <p className="text-sm font-semibold text-foreground leading-snug mb-1">{item.text}</p>}
+                {item.reason ? (
+                  <p className="text-xs text-muted-foreground leading-relaxed">{item.reason}</p>
+                ) : isStreaming && i === wrongItems.length - 1 ? (
+                  <span className="inline-block w-1 h-3 bg-muted-foreground/40 rounded-sm animate-pulse align-middle" />
+                ) : null}
+              </div>
+            </div>
+          ))}
+          {isStreaming && (
+            <div className="h-10 rounded-xl border border-dashed border-rose-100 dark:border-rose-900/30 bg-rose-50/20 dark:bg-rose-950/10 flex items-center justify-center gap-2">
+              <div className="h-3 w-3 rounded-full border border-rose-300 border-t-rose-500 animate-spin" />
+              <span className="text-[11px] text-muted-foreground">Loading more…</span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 // ─── Pre-session Config Screen ─────────────────────────────────────────────
 
@@ -731,6 +857,21 @@ function PracticeSession({
   const revealedRef = useRef(false);
   const onDoneRef = useRef(onDone);
 
+  // ── AI Explain state ─────────────────────────────────────────────────────
+  const [explainOpen, setExplainOpen] = useState(false);
+  const [displayText, setDisplayText] = useState<string>("");
+  const [explainMode, setExplainMode] = useState<ExplainMode | null>(null);
+  const [isExplaining, setIsExplaining] = useState(false);
+  const isExplainingRef = useRef(false);
+  const streamedRef = useRef("");
+  const revealPosRef = useRef(0);
+  const revealTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const [explainHistory, setExplainHistory] = useState<{ mode: ExplainMode; text: string }[]>([]);
+  const [historyIdx, setHistoryIdx] = useState<number | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [noteSaved, setNoteSaved] = useState(false);
+  const swipeStartXRef = useRef(0);
+
   const current = questions[index];
   const choices = current?.choices ?? [];
   const correctIndex = current?.correctIndex ?? 0;
@@ -851,6 +992,147 @@ function PracticeSession({
       return next;
     });
   }, [current, qbankId]);
+
+  // ── Cleanup reveal timer on unmount ───────────────────────────────────────
+  useEffect(() => {
+    return () => { if (revealTimerRef.current) clearInterval(revealTimerRef.current); };
+  }, []);
+
+  // ── Reset AI explain state when question changes ───────────────────────────
+  useEffect(() => {
+    if (revealTimerRef.current) { clearInterval(revealTimerRef.current); revealTimerRef.current = null; }
+    isExplainingRef.current = false;
+    streamedRef.current = "";
+    revealPosRef.current = 0;
+    setExplainOpen(false);
+    setDisplayText("");
+    setExplainMode(null);
+    setIsExplaining(false);
+    setExplainHistory([]);
+    setHistoryIdx(null);
+  }, [index]);
+
+  const handleExplain = useCallback(async (mode: ExplainMode) => {
+    if (isExplaining) return;
+    if (revealTimerRef.current) { clearInterval(revealTimerRef.current); revealTimerRef.current = null; }
+
+    streamedRef.current = "";
+    revealPosRef.current = 0;
+    setDisplayText("");
+    setExplainMode(mode);
+    setHistoryIdx(null);
+    setIsExplaining(true);
+    isExplainingRef.current = true;
+    setExplainOpen(true);
+
+    const recordHistory = (text: string) => {
+      if (text && !text.startsWith("Failed") && !text.startsWith("Could not")) {
+        setExplainHistory(prev => [{ mode, text }, ...prev.filter((_, i) => i < 4)]);
+      }
+    };
+
+    revealTimerRef.current = setInterval(() => {
+      const target = streamedRef.current;
+      let pos = revealPosRef.current;
+      if (pos >= target.length) {
+        if (!isExplainingRef.current) {
+          clearInterval(revealTimerRef.current!);
+          revealTimerRef.current = null;
+          recordHistory(target);
+        }
+        return;
+      }
+      while (pos < target.length && /\s/.test(target[pos])) pos++;
+      while (pos < target.length && !/\s/.test(target[pos])) pos++;
+      while (pos < target.length && /\s/.test(target[pos])) pos++;
+      revealPosRef.current = pos;
+      setDisplayText(target.slice(0, pos));
+      if (!isExplainingRef.current && pos >= target.length) {
+        clearInterval(revealTimerRef.current!);
+        revealTimerRef.current = null;
+        recordHistory(streamedRef.current);
+      }
+    }, 20);
+
+    const q = current;
+    if (!q) { setIsExplaining(false); isExplainingRef.current = false; return; }
+
+    try {
+      const resp = await fetch(apiUrl("api/explain"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          front: q.front,
+          back: q.back ?? "",
+          mode,
+          ...(mode === "brief" && choices.length > 0 ? { choices, correctIndex } : {}),
+        }),
+      });
+      if (!resp.ok || !resp.body) {
+        const err = await resp.json().catch(() => ({}));
+        const errMsg = (err as { error?: string }).error ?? "Could not get an explanation.";
+        streamedRef.current = errMsg;
+        setDisplayText(errMsg);
+        return;
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      while (true) {
+        const { done: streamDone, value } = await reader.read();
+        if (streamDone) break;
+        text += decoder.decode(value, { stream: true });
+        streamedRef.current = text;
+      }
+    } catch {
+      const errMsg = "Failed to get an explanation. Please try again.";
+      streamedRef.current = errMsg;
+      setDisplayText(errMsg);
+    } finally {
+      isExplainingRef.current = false;
+      setIsExplaining(false);
+    }
+  }, [isExplaining, current, choices, correctIndex]);
+
+  const handleExplainCopy = useCallback(() => {
+    const text = historyIdx !== null ? (explainHistory[historyIdx]?.text ?? "") : displayText;
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  }, [displayText, explainHistory, historyIdx]);
+
+  const handleExplainSaveNote = useCallback(() => {
+    const text = historyIdx !== null ? (explainHistory[historyIdx]?.text ?? "") : displayText;
+    const mode = historyIdx !== null ? (explainHistory[historyIdx]?.mode ?? explainMode) : explainMode;
+    if (!text || !current) return;
+    const key = `ankigen-question-notes-${current.id}`;
+    const existing = localStorage.getItem(key) ?? "";
+    const stamp = new Date().toLocaleString();
+    const appended = existing
+      ? `${existing}\n\n--- ${mode ? EXPLAIN_LABELS[mode] : "AI"} · ${stamp} ---\n${text}`
+      : `--- ${mode ? EXPLAIN_LABELS[mode] : "AI"} · ${stamp} ---\n${text}`;
+    localStorage.setItem(key, appended);
+    setNoteSaved(true);
+    setTimeout(() => setNoteSaved(false), 2500);
+  }, [displayText, explainHistory, historyIdx, explainMode, current]);
+
+  // ── Derived explain values ─────────────────────────────────────────────────
+  const activeMode = historyIdx !== null ? (explainHistory[historyIdx]?.mode ?? explainMode) : explainMode;
+  const activeText = historyIdx !== null ? (explainHistory[historyIdx]?.text ?? "") : displayText;
+  const isViolet = activeMode === "brief";
+  const isAmber  = activeMode === "mnemonic";
+  const isRose   = activeMode === "clinical";
+
+  const modeIconMap: Record<string, React.ReactNode> = {
+    full:     <Brain       className="h-3.5 w-3.5 text-primary" />,
+    revision: <ClipboardList className="h-3.5 w-3.5 text-primary" />,
+    osce:     <Stethoscope className="h-3.5 w-3.5 text-primary" />,
+    mnemonic: <Lightbulb  className="h-3.5 w-3.5 text-amber-500" />,
+    clinical: <Activity   className="h-3.5 w-3.5 text-rose-500" />,
+    brief:    <ListChecks  className="h-3.5 w-3.5 text-violet-500" />,
+  };
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -1148,54 +1430,93 @@ function PracticeSession({
               initial={{ opacity: 0, y: 12 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ type: "spring", stiffness: 320, damping: 26 }}
-              className="flex gap-3"
+              className="space-y-2"
             >
-              <div className={`flex items-center gap-2 px-4 py-3 rounded-xl flex-1 ${
-                answers[answers.length - 1]?.correct
-                  ? "bg-emerald-500/12 border border-emerald-300/50 dark:border-emerald-700/50"
-                  : answers[answers.length - 1]?.selectedIndex === -1
-                  ? "bg-amber-500/10 border border-amber-300/50 dark:border-amber-700/50"
-                  : "bg-rose-500/10 border border-rose-300/50 dark:border-rose-700/50"
-              }`}>
-                {answers[answers.length - 1]?.correct ? (
-                  <>
-                    <div className="h-6 w-6 rounded-full bg-emerald-500 flex items-center justify-center shrink-0">
-                      <Check className="h-3.5 w-3.5 text-white stroke-[3]" />
-                    </div>
-                    <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">Correct!</span>
-                  </>
-                ) : answers[answers.length - 1]?.selectedIndex === -1 ? (
-                  <>
-                    <div className="h-6 w-6 rounded-full bg-amber-500 flex items-center justify-center shrink-0">
-                      <Clock className="h-3.5 w-3.5 text-white" />
-                    </div>
-                    <span className="text-sm font-semibold text-amber-700 dark:text-amber-400">Time's up!</span>
-                  </>
-                ) : (
-                  <>
-                    <div className="h-6 w-6 rounded-full bg-rose-500 flex items-center justify-center shrink-0">
-                      <X className="h-3.5 w-3.5 text-white stroke-[3]" />
-                    </div>
-                    <span className="text-sm font-semibold text-rose-700 dark:text-rose-400">Incorrect</span>
-                  </>
-                )}
+              {/* AI Explain quick-access row */}
+              <div className="grid grid-cols-3 gap-1.5">
+                {([
+                  { mode: "brief" as ExplainMode,    icon: <ListChecks className="h-3.5 w-3.5" />, label: "Breakdown", accent: "violet" },
+                  { mode: "full" as ExplainMode,     icon: <Brain className="h-3.5 w-3.5" />,     label: "Full" },
+                  { mode: "mnemonic" as ExplainMode, icon: <Lightbulb className="h-3.5 w-3.5" />, label: "Mnemonic",  accent: "amber" },
+                  { mode: "clinical" as ExplainMode, icon: <Activity className="h-3.5 w-3.5" />,  label: "Clinical",  accent: "rose" },
+                  { mode: "revision" as ExplainMode, icon: <ClipboardList className="h-3.5 w-3.5" />, label: "Revision" },
+                  { mode: "osce" as ExplainMode,     icon: <Stethoscope className="h-3.5 w-3.5" />, label: "OSCE" },
+                ] as { mode: ExplainMode; icon: React.ReactNode; label: string; accent?: string }[]).map(({ mode, icon, label, accent }) => {
+                  const isActive = explainMode === mode && explainOpen;
+                  const colorMap: Record<string, string> = {
+                    violet: isActive ? "bg-violet-500 text-white border-violet-500" : "border-violet-500/30 text-violet-600 dark:text-violet-400 hover:bg-violet-500/10",
+                    amber:  isActive ? "bg-amber-500 text-white border-amber-500"  : "border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10",
+                    rose:   isActive ? "bg-rose-500 text-white border-rose-500"    : "border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10",
+                  };
+                  const defaultCls = isActive
+                    ? "bg-primary text-primary-foreground border-primary"
+                    : "border-border/60 text-muted-foreground hover:bg-muted/60 hover:text-foreground";
+                  const cls = accent ? colorMap[accent] : defaultCls;
+                  return (
+                    <button
+                      key={mode}
+                      onClick={() => handleExplain(mode)}
+                      disabled={isExplaining}
+                      className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-[11px] font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed ${cls}`}
+                    >
+                      {isExplaining && explainMode === mode && !isActive ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : icon}
+                      {label}
+                    </button>
+                  );
+                })}
               </div>
-              <div className="flex gap-2">
-                {index > 0 && !timed && (
-                  <Button variant="outline" size="icon" className="h-12 w-12" onClick={handlePrev}>
-                    <ChevronLeft className="h-4 w-4" />
-                  </Button>
-                )}
-                <Button
-                  className="gap-2 px-6 h-12 bg-violet-600 hover:bg-violet-700 text-white font-semibold shadow-lg shadow-violet-500/20"
-                  onClick={handleNext}
-                >
-                  {index + 1 >= total ? (
-                    <><Trophy className="h-4 w-4" /> See Results</>
+
+              {/* Status + Nav row */}
+              <div className="flex gap-3">
+                <div className={`flex items-center gap-2 px-4 py-3 rounded-xl flex-1 ${
+                  answers[answers.length - 1]?.correct
+                    ? "bg-emerald-500/12 border border-emerald-300/50 dark:border-emerald-700/50"
+                    : answers[answers.length - 1]?.selectedIndex === -1
+                    ? "bg-amber-500/10 border border-amber-300/50 dark:border-amber-700/50"
+                    : "bg-rose-500/10 border border-rose-300/50 dark:border-rose-700/50"
+                }`}>
+                  {answers[answers.length - 1]?.correct ? (
+                    <>
+                      <div className="h-6 w-6 rounded-full bg-emerald-500 flex items-center justify-center shrink-0">
+                        <Check className="h-3.5 w-3.5 text-white stroke-[3]" />
+                      </div>
+                      <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">Correct!</span>
+                    </>
+                  ) : answers[answers.length - 1]?.selectedIndex === -1 ? (
+                    <>
+                      <div className="h-6 w-6 rounded-full bg-amber-500 flex items-center justify-center shrink-0">
+                        <Clock className="h-3.5 w-3.5 text-white" />
+                      </div>
+                      <span className="text-sm font-semibold text-amber-700 dark:text-amber-400">Time's up!</span>
+                    </>
                   ) : (
-                    <>Next <ChevronRight className="h-4 w-4" /></>
+                    <>
+                      <div className="h-6 w-6 rounded-full bg-rose-500 flex items-center justify-center shrink-0">
+                        <X className="h-3.5 w-3.5 text-white stroke-[3]" />
+                      </div>
+                      <span className="text-sm font-semibold text-rose-700 dark:text-rose-400">Incorrect</span>
+                    </>
                   )}
-                </Button>
+                </div>
+                <div className="flex gap-2">
+                  {index > 0 && !timed && (
+                    <Button variant="outline" size="icon" className="h-12 w-12" onClick={handlePrev}>
+                      <ChevronLeft className="h-4 w-4" />
+                    </Button>
+                  )}
+                  <Button
+                    className="gap-2 px-6 h-12 bg-violet-600 hover:bg-violet-700 text-white font-semibold shadow-lg shadow-violet-500/20"
+                    onClick={handleNext}
+                  >
+                    {index + 1 >= total ? (
+                      <><Trophy className="h-4 w-4" /> See Results</>
+                    ) : (
+                      <>Next <ChevronRight className="h-4 w-4" /></>
+                    )}
+                  </Button>
+                </div>
               </div>
             </motion.div>
           )}
@@ -1206,6 +1527,195 @@ function PracticeSession({
           </p>
         </div>
       </div>
+
+      {/* AI Explain Drawer */}
+      <Drawer.Root
+        open={explainOpen}
+        onOpenChange={(open) => {
+          if (!open) setExplainOpen(false);
+        }}
+      >
+        <Drawer.Portal>
+          <Drawer.Overlay className="fixed inset-0 bg-black/40 z-40" />
+          <Drawer.Content
+            className="fixed inset-x-0 bottom-0 z-50 flex flex-col rounded-t-2xl bg-background shadow-2xl outline-none"
+            style={{ maxHeight: "80vh" }}
+            onTouchStart={(e) => { swipeStartXRef.current = e.touches[0].clientX; }}
+            onTouchEnd={(e) => {
+              if (explainHistory.length === 0) return;
+              const dx = e.changedTouches[0].clientX - swipeStartXRef.current;
+              if (Math.abs(dx) < 60) return;
+              if (dx < 0) {
+                setHistoryIdx(prev => prev === null ? 0 : Math.min(prev + 1, explainHistory.length - 1));
+              } else {
+                setHistoryIdx(prev => prev === null || prev === 0 ? null : prev - 1);
+              }
+            }}
+          >
+            <div className="mx-auto mt-3 mb-1 h-1 w-10 rounded-full bg-muted-foreground/20 shrink-0" />
+
+            {/* Drawer header */}
+            <div className={`px-4 py-3 border-b flex items-center justify-between shrink-0 ${
+              isViolet ? "border-violet-200/60 dark:border-violet-800/40 bg-gradient-to-r from-violet-500/5 to-transparent"
+              : isAmber ? "border-amber-200/60 dark:border-amber-800/40 bg-gradient-to-r from-amber-500/5 to-transparent"
+              : isRose  ? "border-rose-200/60 dark:border-rose-800/40 bg-gradient-to-r from-rose-500/5 to-transparent"
+              : "border-border/50"
+            }`}>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className={`h-7 w-7 rounded-lg flex items-center justify-center shrink-0 ${
+                  isViolet ? "bg-violet-500/15" : isAmber ? "bg-amber-500/15" : isRose ? "bg-rose-500/15" : "bg-primary/10"
+                }`}>
+                  {activeMode && modeIconMap[activeMode]}
+                </div>
+                <div className="min-w-0">
+                  <p className={`font-semibold text-sm leading-none truncate ${
+                    isViolet ? "text-violet-700 dark:text-violet-300"
+                    : isAmber ? "text-amber-700 dark:text-amber-300"
+                    : isRose  ? "text-rose-700 dark:text-rose-300"
+                    : "text-foreground"
+                  }`}>
+                    {activeMode ? EXPLAIN_LABELS[activeMode] : "AI Explanation"}
+                  </p>
+                  {historyIdx !== null && (
+                    <p className="text-[10px] text-muted-foreground mt-0.5 leading-none flex items-center gap-1">
+                      <Clock className="h-2.5 w-2.5" /> History entry {historyIdx + 1}
+                    </p>
+                  )}
+                </div>
+                {isExplaining && historyIdx === null && (
+                  <div className="flex items-center gap-1.5 text-xs text-muted-foreground ml-1 shrink-0">
+                    <Loader2 className="h-3 w-3 animate-spin" /> Generating…
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1 shrink-0">
+                {!isExplaining && activeText && (
+                  <>
+                    <button
+                      onClick={handleExplainCopy}
+                      title="Copy to clipboard"
+                      className="h-7 w-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                    >
+                      {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    </button>
+                    <button
+                      onClick={handleExplainSaveNote}
+                      title="Save to notes"
+                      className="h-7 w-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                    >
+                      {noteSaved ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <BookmarkPlus className="h-3.5 w-3.5" />}
+                    </button>
+                  </>
+                )}
+                {/* Mode switcher chips */}
+                {!isExplaining && (["brief", "full", "revision", "mnemonic", "clinical"] as ExplainMode[]).map(m => (
+                  <button
+                    key={m}
+                    onClick={() => { setHistoryIdx(null); handleExplain(m); }}
+                    className={`hidden sm:flex h-7 px-2.5 rounded-md text-[11px] font-medium transition-colors ${
+                      m === activeMode && historyIdx === null
+                        ? "bg-primary/10 text-primary"
+                        : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                    }`}
+                  >
+                    {m === "brief" ? "Breakdown" : m === "full" ? "Full" : m === "revision" ? "Rev" : m === "mnemonic" ? "Mnem" : "Clinical"}
+                  </button>
+                ))}
+                <button
+                  onClick={() => { setExplainOpen(false); }}
+                  className="ml-1 h-7 w-7 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* History strip */}
+            {explainHistory.length > 0 && (
+              <div className="px-3 py-1.5 flex items-center gap-1 shrink-0 border-b border-border/30">
+                <Clock className="h-3 w-3 text-muted-foreground shrink-0 mr-0.5" />
+                <button
+                  onClick={() => setHistoryIdx(prev => prev === null ? 0 : Math.min(prev + 1, explainHistory.length - 1))}
+                  disabled={historyIdx === explainHistory.length - 1}
+                  className="h-6 w-6 flex items-center justify-center rounded shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 transition-colors"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                </button>
+                <div className="flex items-center gap-1.5 overflow-x-auto flex-1 min-w-0">
+                  <button
+                    onClick={() => setHistoryIdx(null)}
+                    className={`shrink-0 text-[10px] px-2.5 py-1 rounded-full border transition-all ${
+                      historyIdx === null
+                        ? "bg-primary text-primary-foreground border-primary"
+                        : "border-border/50 text-muted-foreground hover:bg-muted"
+                    }`}
+                  >
+                    Live
+                  </button>
+                  {explainHistory.map((h, i) => (
+                    <button
+                      key={i}
+                      onClick={() => setHistoryIdx(i)}
+                      className={`shrink-0 text-[10px] px-2.5 py-1 rounded-full border transition-all ${
+                        historyIdx === i
+                          ? "bg-primary text-primary-foreground border-primary"
+                          : "border-border/50 text-muted-foreground hover:bg-muted"
+                      }`}
+                    >
+                      {EXPLAIN_LABELS[h.mode]}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  onClick={() => setHistoryIdx(prev => prev === null || prev === 0 ? null : prev - 1)}
+                  disabled={historyIdx === null}
+                  className="h-6 w-6 flex items-center justify-center rounded shrink-0 text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-25 transition-colors"
+                >
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {/* Drawer body */}
+            <div className="px-5 py-5 overflow-y-auto flex-1">
+              {isExplaining && historyIdx === null && (!activeText || activeText.length === 0) ? (
+                <div className="flex flex-col items-center justify-center gap-3 py-12 text-muted-foreground">
+                  <div className={`h-10 w-10 rounded-full border-2 animate-spin ${
+                    isViolet ? "border-violet-200 border-t-violet-500"
+                    : isAmber ? "border-amber-200 border-t-amber-500"
+                    : isRose  ? "border-rose-200 border-t-rose-500"
+                    : "border-primary/20 border-t-primary"
+                  }`} />
+                  <p className="text-sm">Generating {activeMode ? EXPLAIN_LABELS[activeMode] : "explanation"}…</p>
+                </div>
+              ) : activeMode === "brief" ? (
+                <BriefBreakdownView text={activeText} isStreaming={isExplaining && historyIdx === null} />
+              ) : (
+                <div className="prose prose-sm dark:prose-invert max-w-none
+                  prose-headings:font-semibold prose-headings:text-foreground
+                  prose-h1:text-xl prose-h1:mt-6 prose-h1:mb-3
+                  prose-h2:text-lg prose-h2:mt-5 prose-h2:mb-2 prose-h2:border-b prose-h2:border-border/40 prose-h2:pb-1
+                  prose-h3:text-base prose-h3:mt-4 prose-h3:mb-1.5
+                  prose-p:text-foreground prose-p:leading-relaxed prose-p:my-2
+                  prose-strong:text-foreground prose-strong:font-semibold
+                  prose-ul:my-2 prose-li:my-0.5 prose-ol:my-2
+                  prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:rounded prose-code:text-xs
+                  prose-blockquote:border-primary/40 prose-blockquote:text-muted-foreground
+                  prose-hr:border-border/40
+                ">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                    {activeText}
+                  </ReactMarkdown>
+                  {isExplaining && historyIdx === null && (
+                    <span className="inline-block w-1.5 h-4 bg-primary/60 ml-0.5 animate-pulse rounded-sm align-middle" />
+                  )}
+                </div>
+              )}
+            </div>
+          </Drawer.Content>
+        </Drawer.Portal>
+      </Drawer.Root>
     </div>
   );
 }
