@@ -404,7 +404,7 @@ Goal: ~${targetCards} cards for this segment, but you MUST add more if the segme
 
   const response = await createChatCompletionWithRetry(openai, {
     model: FREE_TEXT_MODEL,
-    max_completion_tokens: 16384,
+    max_tokens: 8192,
     stream: false as const,
     messages: [
       { role: "system", content: systemPrompt },
@@ -621,7 +621,7 @@ No markdown, no commentary, no \`\`\` fences — just the JSON array.${regionHin
   try {
     const response = await createChatCompletionWithRetry(openai, {
       model: FREE_VISION_MODEL,
-      max_completion_tokens: 16384,
+      max_tokens: 8192,
       stream: false as const,
       messages: [
         { role: "system", content: systemPrompt },
@@ -1226,7 +1226,7 @@ Goal: ~${targetQuestions} high-quality MCQs for this segment, but you MUST add m
 
   const response = await createChatCompletionWithRetry(openai, {
     model: FREE_TEXT_MODEL,
-    max_completion_tokens: 16384,
+    max_tokens: 8192,
     stream: false as const,
     messages: [
       { role: "system", content: systemPrompt },
@@ -1763,7 +1763,7 @@ router.post("/generate/regenerate-card", generateRateLimiter, async (req: Reques
   try {
     const completion = await createChatCompletionWithRetry(openai, {
       model: FREE_TEXT_MODEL,
-      max_completion_tokens: 1024,
+      max_tokens: 1024,
       stream: false as const,
       messages: [
         { role: "system", content: `You are an expert Anki flashcard writer. Rewrite the given card to be clearer and more memorable while keeping the same concept.\nReturn ONLY {"front":"...","back":"..."} — no markdown, no extra text.` },
@@ -1806,7 +1806,7 @@ router.post("/cards/:id/regenerate", generateRateLimiter, async (req: Request, r
   try {
     const completion = await createChatCompletionWithRetry(openai, {
       model: FREE_TEXT_MODEL,
-      max_completion_tokens: 1024,
+      max_tokens: 1024,
       stream: false as const,
       messages: [
         {

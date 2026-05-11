@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { ExportImportModal } from "@/components/export-import-modal";
 import confetti from "canvas-confetti";
 import { useParams, Link } from "wouter";
 import { 
@@ -1411,6 +1412,7 @@ export default function DeckDetail() {
   const updateCard = useUpdateCard();
   const deleteCard = useDeleteCard();
   const [isExporting, setIsExporting] = useState(false);
+  const [exportImportOpen, setExportImportOpen] = useState(false);
   const [studyMode, setStudyMode] = useState(false);
   const [activeSavePoint, setActiveSavePoint] = useState<StudySavePoint | null>(null);
   const [resumePrompt, setResumePrompt] = useState<StudySavePoint | null>(null);
@@ -1711,6 +1713,17 @@ export default function DeckDetail() {
         onNavigate={(i) => setDeckSourceModalCardId(deckVisualCards[i]?.id ?? null)}
       />
 
+      <ExportImportModal
+        open={exportImportOpen}
+        onOpenChange={setExportImportOpen}
+        deckId={deckId}
+        deckName={deck.name}
+        onImportSuccess={() => {
+          queryClient.invalidateQueries({ queryKey: getListDeckCardsQueryKey(deckId) });
+          queryClient.invalidateQueries({ queryKey: getGetDeckQueryKey(deckId) });
+        }}
+      />
+
       <Dialog open={addCardOpen} onOpenChange={open => { setAddCardOpen(open); if (!open) { setAddFront(""); setAddBack(""); } }}>
         <DialogContent className="max-w-md">
           <DialogHeader>
@@ -1851,31 +1864,10 @@ export default function DeckDetail() {
               ) : null}
             </Button>
           )}
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button disabled={isExporting} className="gap-2">
-                <Download className="h-4 w-4" />
-                {isExporting ? "Exporting…" : "Export"}
-                <ChevronDown className="h-3.5 w-3.5 opacity-70" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-64">
-              <DropdownMenuItem className="gap-2.5 cursor-pointer" onClick={handleExport}>
-                <Package className="h-4 w-4 text-primary" />
-                <div>
-                  <div className="text-sm font-medium">Anki package (.apkg)</div>
-                  <div className="text-xs text-muted-foreground">Import into Anki desktop/mobile</div>
-                </div>
-              </DropdownMenuItem>
-              <DropdownMenuItem className="gap-2.5 cursor-pointer" onClick={handleExportJson}>
-                <FileJson className="h-4 w-4 text-blue-500" />
-                <div>
-                  <div className="text-sm font-medium">AnkiGen file (.json)</div>
-                  <div className="text-xs text-muted-foreground">Move this deck to another device</div>
-                </div>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <Button className="gap-2" onClick={() => setExportImportOpen(true)}>
+            <Download className="h-4 w-4" />
+            Export / Import
+          </Button>
         </div>
       </div>
 

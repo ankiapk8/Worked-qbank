@@ -214,7 +214,7 @@ router.post("/explain", async (req, res): Promise<void> => {
   try {
     const stream = await openai.chat.completions.create({
       model: FREE_TEXT_MODEL,
-      max_completion_tokens: maxTokens,
+      max_tokens: maxTokens,
       stream: true,
       messages: [
         { role: "system", content: systemPrompt },
