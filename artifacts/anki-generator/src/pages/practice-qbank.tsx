@@ -842,6 +842,7 @@ function PracticeSession({
   const [direction, setDirection] = useState(1);
   const [answers, setAnswers] = useState<Answer[]>([]);
   const [wrongFlash, setWrongFlash] = useState(false);
+  const [questionPeeked, setQuestionPeeked] = useState(false);
   const [flaggedIds, setFlaggedIds] = useState<Set<number>>(new Set(initialFlaggedIds));
   const [questionTimeLeft, setQuestionTimeLeft] = useState(secondsPerQuestion);
   const [sessionStartTime] = useState(Date.now());
@@ -973,6 +974,7 @@ function PracticeSession({
     setSelected(null);
     setRevealed(false);
     setWrongFlash(false);
+    setQuestionPeeked(false);
   }, [index, total, answers, onDone, sessionStartTime]);
 
   const handlePrev = useCallback(() => {
@@ -981,6 +983,7 @@ function PracticeSession({
     setIndex(i => i - 1);
     setSelected(answers[index - 1]?.selectedIndex ?? null);
     setRevealed(index - 1 < answers.length);
+    setQuestionPeeked(false);
   }, [index, answers]);
 
   const handleFlag = useCallback(() => {
@@ -1260,7 +1263,7 @@ function PracticeSession({
             {/* 3D flip card */}
             <div style={{ perspective: "1100px" }}>
               <motion.div
-                animate={{ rotateY: revealed ? 180 : 0 }}
+                animate={{ rotateY: revealed && !questionPeeked ? 180 : 0 }}
                 transition={{ duration: 0.55, ease: [0.22, 1, 0.36, 1] }}
                 style={{ transformStyle: "preserve-3d", position: "relative" }}
               >
@@ -1277,8 +1280,10 @@ function PracticeSession({
                     {current?.front}
                   </p>
                 </div>
-                <div
-                  className={`absolute inset-0 rounded-2xl border p-5 flex items-center justify-center gap-4 ${
+                <button
+                  type="button"
+                  onClick={() => revealed && setQuestionPeeked(p => !p)}
+                  className={`absolute inset-0 rounded-2xl border p-5 flex items-center justify-center gap-4 w-full text-left group ${
                     isCurrentCorrect
                       ? "bg-emerald-500/10 border-emerald-400/60 dark:bg-emerald-950/20"
                       : isTimedOut
@@ -1287,7 +1292,7 @@ function PracticeSession({
                   }`}
                   style={{ backfaceVisibility: "hidden", transform: "rotateY(180deg)" }}
                 >
-                  <div className={`h-12 w-12 rounded-full flex items-center justify-center shrink-0 shadow-lg ${
+                  <div className={`h-12 w-12 rounded-full flex items-center justify-center shrink-0 shadow-lg transition-transform group-active:scale-95 ${
                     isCurrentCorrect ? "bg-emerald-500 shadow-emerald-500/30" : isTimedOut ? "bg-amber-500 shadow-amber-500/30" : "bg-rose-500 shadow-rose-500/30"
                   }`}>
                     {isCurrentCorrect
@@ -1296,7 +1301,7 @@ function PracticeSession({
                       ? <Clock className="h-6 w-6 text-white" />
                       : <X className="h-6 w-6 text-white stroke-[3]" />}
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 flex-1">
                     <p className={`font-bold text-xl font-serif leading-tight ${
                       isCurrentCorrect ? "text-emerald-700 dark:text-emerald-300" : isTimedOut ? "text-amber-700 dark:text-amber-300" : "text-rose-700 dark:text-rose-300"
                     }`}>
@@ -1305,8 +1310,11 @@ function PracticeSession({
                     <p className="text-sm text-muted-foreground mt-0.5 leading-snug line-clamp-2">
                       {LETTER[correctIndex]}. {choices[correctIndex]}
                     </p>
+                    <p className="text-[10px] text-muted-foreground/60 mt-1.5 flex items-center gap-1">
+                      <Eye className="h-3 w-3" /> Tap to re-read question
+                    </p>
                   </div>
-                </div>
+                </button>
               </motion.div>
             </div>
 
@@ -1470,36 +1478,43 @@ function PracticeSession({
 
               {/* Status + Nav row */}
               <div className="flex gap-3">
-                <div className={`flex items-center gap-2 px-4 py-3 rounded-xl flex-1 ${
-                  answers[answers.length - 1]?.correct
-                    ? "bg-emerald-500/12 border border-emerald-300/50 dark:border-emerald-700/50"
-                    : answers[answers.length - 1]?.selectedIndex === -1
-                    ? "bg-amber-500/10 border border-amber-300/50 dark:border-amber-700/50"
-                    : "bg-rose-500/10 border border-rose-300/50 dark:border-rose-700/50"
-                }`}>
+                <button
+                  type="button"
+                  onClick={() => setQuestionPeeked(p => !p)}
+                  className={`flex items-center gap-2 px-4 py-3 rounded-xl flex-1 text-left transition-all active:scale-[0.98] ${
+                    answers[answers.length - 1]?.correct
+                      ? "bg-emerald-500/12 border border-emerald-300/50 dark:border-emerald-700/50 hover:bg-emerald-500/20"
+                      : answers[answers.length - 1]?.selectedIndex === -1
+                      ? "bg-amber-500/10 border border-amber-300/50 dark:border-amber-700/50 hover:bg-amber-500/18"
+                      : "bg-rose-500/10 border border-rose-300/50 dark:border-rose-700/50 hover:bg-rose-500/18"
+                  }`}
+                >
                   {answers[answers.length - 1]?.correct ? (
                     <>
                       <div className="h-6 w-6 rounded-full bg-emerald-500 flex items-center justify-center shrink-0">
                         <Check className="h-3.5 w-3.5 text-white stroke-[3]" />
                       </div>
-                      <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400">Correct!</span>
+                      <span className="text-sm font-semibold text-emerald-700 dark:text-emerald-400 flex-1">Correct!</span>
+                      <Eye className={`h-3.5 w-3.5 shrink-0 transition-colors ${questionPeeked ? "text-emerald-600 dark:text-emerald-400" : "text-emerald-600/40 dark:text-emerald-400/40"}`} />
                     </>
                   ) : answers[answers.length - 1]?.selectedIndex === -1 ? (
                     <>
                       <div className="h-6 w-6 rounded-full bg-amber-500 flex items-center justify-center shrink-0">
                         <Clock className="h-3.5 w-3.5 text-white" />
                       </div>
-                      <span className="text-sm font-semibold text-amber-700 dark:text-amber-400">Time's up!</span>
+                      <span className="text-sm font-semibold text-amber-700 dark:text-amber-400 flex-1">Time's up!</span>
+                      <Eye className={`h-3.5 w-3.5 shrink-0 transition-colors ${questionPeeked ? "text-amber-600 dark:text-amber-400" : "text-amber-600/40 dark:text-amber-400/40"}`} />
                     </>
                   ) : (
                     <>
                       <div className="h-6 w-6 rounded-full bg-rose-500 flex items-center justify-center shrink-0">
                         <X className="h-3.5 w-3.5 text-white stroke-[3]" />
                       </div>
-                      <span className="text-sm font-semibold text-rose-700 dark:text-rose-400">Incorrect</span>
+                      <span className="text-sm font-semibold text-rose-700 dark:text-rose-400 flex-1">Incorrect</span>
+                      <Eye className={`h-3.5 w-3.5 shrink-0 transition-colors ${questionPeeked ? "text-rose-600 dark:text-rose-400" : "text-rose-600/40 dark:text-rose-400/40"}`} />
                     </>
                   )}
-                </div>
+                </button>
                 <div className="flex gap-2">
                   {index > 0 && !timed && (
                     <Button variant="outline" size="icon" className="h-12 w-12" onClick={handlePrev}>
