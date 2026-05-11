@@ -213,6 +213,10 @@ function QbankRow({
                         </Button>
                       </Link>
                     )}
+                    <Button variant="ghost" size="icon" className={`${btnSize} text-muted-foreground hover:text-violet-600 hover:bg-violet-500/10`} title="Add sub-topic"
+                      onClick={e => { e.preventDefault(); e.stopPropagation(); openDeckForm({ type: "new-qbank", parentId: qbank.id }); }}>
+                      <FolderPlus className={btnIconSize} />
+                    </Button>
                     <Button variant="ghost" size="icon" className={`${btnSize} text-muted-foreground hover:text-foreground`} title="Edit"
                       onClick={e => { e.preventDefault(); e.stopPropagation(); openDeckForm({ type: "edit-qbank", qbank }); }}>
                       <Pencil className={btnIconSize} />

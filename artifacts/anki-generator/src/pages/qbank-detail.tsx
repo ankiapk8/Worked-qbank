@@ -1,15 +1,19 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from "react";
-import { Link, useRoute } from "wouter";
+import { Link, useRoute, useLocation } from "wouter";
 import { motion, AnimatePresence } from "framer-motion";
 import { AmbientOrbs } from "@/components/ambient-orbs";
 import { PageHeader } from "@/components/page-header";
 import {
   useGetQbank,
+  useListQbanks,
+  useCreateQbank,
+  useDeleteQbank,
   useListQbankQuestions,
   useUpdateQuestion,
   useDeleteQuestion,
   getListQbankQuestionsQueryKey,
   getGetQbankQueryKey,
+  getListQbanksQueryKey,
 } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
@@ -32,12 +36,13 @@ import {
   BarChart2, Clock, TrendingUp, TrendingDown, Award, AlertCircle,
   Brain, ClipboardList, Lightbulb, Activity, ListChecks,
   Sparkles, Loader2, Copy, BookmarkPlus, Download, FileJson,
+  FolderPlus, FolderOpen, Plus,
 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/hooks/use-toast";
-import type { Question } from "@workspace/api-client-react";
+import type { Question, Qbank } from "@workspace/api-client-react";
 import {
   getQBankSessions,
   getHistoricalTopicBreakdown,
@@ -1012,6 +1017,151 @@ function PerformanceTab({ qbankId }: { qbankId: number }) {
   );
 }
 
+// ─── Subtopic tree helpers ────────────────────────────────────────────────────
+
+function getAllDescendantIds(id: number, byParent: Map<number, Qbank[]>): Qbank[] {
+  const direct = byParent.get(id) ?? [];
+  return [...direct, ...direct.flatMap(q => getAllDescendantIds(q.id, byParent))];
+}
+
+function SubtopicRow({
+  qbank,
+  depth,
+  byParent,
+  onAddChild,
+  onDelete,
+}: {
+  qbank: Qbank;
+  depth: number;
+  byParent: Map<number, Qbank[]>;
+  onAddChild: (parentId: number) => void;
+  onDelete: (qbank: Qbank) => void;
+}) {
+  const [, navigate] = useLocation();
+  const [collapsed, setCollapsed] = useState(false);
+  const children = (byParent.get(qbank.id) ?? []).sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
+  );
+  const hasChildren = children.length > 0;
+  const allDesc = getAllDescendantIds(qbank.id, byParent);
+  const totalQs = qbank.questionCount + allDesc.reduce((s, q) => s + q.questionCount, 0);
+  const clampedDepth = Math.min(depth, 2);
+
+  const cardClass = [
+    "cursor-pointer transition-all border group",
+    clampedDepth === 0
+      ? "border-border/50 bg-card/70 backdrop-blur-sm shadow-sm hover:border-violet-500/40 hover:shadow-md hover:shadow-violet-500/5"
+      : clampedDepth === 1
+      ? "border-border/30 bg-muted/20 hover:border-violet-500/30 hover:shadow-sm"
+      : "border-border/20 bg-muted/30 hover:border-violet-500/20",
+  ].join(" ");
+
+  const indentClass =
+    depth === 0
+      ? ""
+      : depth === 1
+      ? "ml-3 sm:ml-6 mt-1.5 space-y-1 border-l-2 pl-2 sm:pl-4 border-violet-500/20"
+      : "ml-2 sm:ml-5 mt-1 space-y-1 border-l-2 pl-2 sm:pl-3 border-violet-300/30";
+
+  return (
+    <div>
+      <div className="relative">
+        <Card
+          className={cardClass}
+          onClick={() => navigate(`/qbanks/${qbank.id}`)}
+        >
+          <CardContent className={clampedDepth === 0 ? "p-4" : "py-2.5 px-3"}>
+            <div className="flex items-center gap-2.5">
+              {hasChildren && (
+                <button
+                  className="text-muted-foreground hover:text-foreground shrink-0"
+                  onClick={e => { e.stopPropagation(); setCollapsed(c => !c); }}
+                >
+                  {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
+                </button>
+              )}
+              <div
+                className={`${clampedDepth === 0 ? "h-9 w-9" : "h-7 w-7"} rounded-md flex items-center justify-center shrink-0 ${hasChildren ? "bg-violet-600/15" : "bg-violet-600/10"}`}
+              >
+                {hasChildren
+                  ? <FolderOpen className={`${clampedDepth === 0 ? "h-4 w-4" : "h-3.5 w-3.5"} text-violet-600`} />
+                  : <Stethoscope className={`${clampedDepth === 0 ? "h-4 w-4" : "h-3.5 w-3.5"} text-violet-500`} />}
+              </div>
+              <div className="flex-1 min-w-0">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <p className={`${clampedDepth === 0 ? "font-semibold" : "text-sm font-medium"} truncate`}>
+                    {qbank.name}
+                  </p>
+                  {hasChildren && (
+                    <Badge variant="outline" className="text-xs shrink-0 py-0 px-1.5">
+                      {children.length} sub-bank{children.length !== 1 ? "s" : ""}
+                    </Badge>
+                  )}
+                </div>
+                {qbank.description && clampedDepth === 0 && (
+                  <p className="text-xs text-muted-foreground mt-0.5 truncate">{qbank.description}</p>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                <span className={`font-medium text-violet-600 bg-violet-500/10 rounded-md ${clampedDepth === 0 ? "text-sm px-2.5 py-1" : "text-xs px-2 py-0.5"}`}>
+                  {totalQs}<span className="hidden sm:inline"> MCQ{totalQs !== 1 ? "s" : ""}</span>
+                </span>
+                <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                  {qbank.questionCount > 0 && (
+                    <Link href={`/practice-qbank/${qbank.id}`} onClick={e => e.stopPropagation()}>
+                      <Button variant="ghost" size="icon" className="h-7 w-7 text-violet-500 hover:text-violet-700 hover:bg-violet-500/10" title="Practice">
+                        <Play className="h-3 w-3" />
+                      </Button>
+                    </Link>
+                  )}
+                  <Button
+                    variant="ghost" size="icon"
+                    className="h-7 w-7 text-muted-foreground hover:text-violet-600 hover:bg-violet-500/10"
+                    title="Add sub-topic here"
+                    onClick={e => { e.stopPropagation(); onAddChild(qbank.id); }}
+                  >
+                    <FolderPlus className="h-3 w-3" />
+                  </Button>
+                  <Button
+                    variant="ghost" size="icon"
+                    className="h-7 w-7 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+                    title="Delete"
+                    onClick={e => { e.stopPropagation(); onDelete(qbank); }}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {hasChildren && !collapsed && (
+        <div className={indentClass}>
+          {children.map(child => (
+            <SubtopicRow
+              key={child.id}
+              qbank={child}
+              depth={depth + 1}
+              byParent={byParent}
+              onAddChild={onAddChild}
+              onDelete={onDelete}
+            />
+          ))}
+          <button
+            className="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-muted-foreground rounded-md hover:text-violet-600 hover:bg-violet-500/5 transition-colors"
+            onClick={() => onAddChild(qbank.id)}
+          >
+            <Plus className="h-3 w-3" />
+            Add sub-topic to <span className="font-medium ml-0.5">{qbank.name}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ─── Main QbankDetail ─────────────────────────────────────────────────────────
 
 export default function QbankDetail() {
@@ -1025,9 +1175,95 @@ export default function QbankDetail() {
   const updateQuestion = useUpdateQuestion();
   const deleteQuestion = useDeleteQuestion();
 
+  const { data: allQbanks } = useListQbanks();
+  const createSubtopic = useCreateQbank();
+  const deleteQbankMutation = useDeleteQbank();
+
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState("questions");
   const [isExporting, setIsExporting] = useState(false);
+
+  const [showNewSubDialog, setShowNewSubDialog] = useState(false);
+  const [newSubParentId, setNewSubParentId] = useState<number | null>(null);
+  const [newSubName, setNewSubName] = useState("");
+  const [newSubDesc, setNewSubDesc] = useState("");
+  const [isCreatingSub, setIsCreatingSub] = useState(false);
+
+  const ancestors = useMemo<Qbank[]>(() => {
+    if (!allQbanks) return [];
+    const map = new Map((allQbanks as Qbank[]).map(q => [q.id, q]));
+    const chain: Qbank[] = [];
+    let current = map.get(id);
+    while (current?.parentId) {
+      const parent = map.get(current.parentId);
+      if (!parent) break;
+      chain.unshift(parent);
+      current = parent;
+    }
+    return chain;
+  }, [allQbanks, id]);
+
+  const qbankByParent = useMemo<Map<number, Qbank[]>>(() => {
+    const byParent = new Map<number, Qbank[]>();
+    (allQbanks as Qbank[] ?? []).forEach(q => {
+      if (q.parentId) {
+        if (!byParent.has(q.parentId)) byParent.set(q.parentId, []);
+        byParent.get(q.parentId)!.push(q);
+      }
+    });
+    return byParent;
+  }, [allQbanks]);
+
+  const directSubtopics = useMemo<Qbank[]>(() => {
+    return (qbankByParent.get(id) ?? []).sort((a, b) =>
+      a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
+    );
+  }, [qbankByParent, id]);
+
+  const openAddSubtopic = (parentId: number) => {
+    setNewSubParentId(parentId);
+    setNewSubName("");
+    setNewSubDesc("");
+    setShowNewSubDialog(true);
+  };
+
+  const handleCreateSubtopic = () => {
+    if (!newSubName.trim() || newSubParentId === null) return;
+    setIsCreatingSub(true);
+    createSubtopic.mutate(
+      { data: { name: newSubName.trim(), description: newSubDesc.trim() || null, parentId: newSubParentId } },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: getListQbanksQueryKey() });
+          queryClient.invalidateQueries({ queryKey: getGetQbankQueryKey(id) });
+          setShowNewSubDialog(false);
+          toast({ title: "Sub-topic created" });
+        },
+        onError: () => toast({ title: "Failed to create sub-topic", variant: "destructive" }),
+        onSettled: () => setIsCreatingSub(false),
+      }
+    );
+  };
+
+  const handleDeleteSubtopic = (qb: Qbank) => {
+    const descendants = getAllDescendantIds(qb.id, qbankByParent);
+    const totalMcqs = qb.questionCount + descendants.reduce((s, q) => s + q.questionCount, 0);
+    const msg = descendants.length > 0
+      ? `Delete "${qb.name}" and ALL ${descendants.length} sub-bank${descendants.length !== 1 ? "s" : ""} inside it?\n\nThis will permanently remove ${totalMcqs} MCQ${totalMcqs !== 1 ? "s" : ""}. This cannot be undone.`
+      : `Delete "${qb.name}"? This will permanently remove ${totalMcqs} MCQ${totalMcqs !== 1 ? "s" : ""}. This cannot be undone.`;
+    if (!confirm(msg)) return;
+    deleteQbankMutation.mutate(
+      { id: qb.id },
+      {
+        onSuccess: () => {
+          queryClient.invalidateQueries({ queryKey: getListQbanksQueryKey() });
+          queryClient.invalidateQueries({ queryKey: getGetQbankQueryKey(id) });
+          toast({ title: "Sub-topic deleted" });
+        },
+        onError: () => toast({ title: "Failed to delete", variant: "destructive" }),
+      }
+    );
+  };
 
   const handleExportJson = async () => {
     setIsExporting(true);
@@ -1123,9 +1359,26 @@ export default function QbankDetail() {
       {/* Header */}
       <div className="relative flex items-start justify-between flex-wrap gap-4">
         <div className="flex-1 min-w-0">
-          <Link href="/decks?tab=qbanks" className="inline-flex items-center text-sm text-muted-foreground hover:text-violet-500 mb-3 transition-colors gap-1">
-            <ArrowLeft className="h-4 w-4" /> Back to Library
-          </Link>
+          <div className="flex items-center gap-1 text-sm text-muted-foreground flex-wrap mb-3">
+            <Link href="/decks?tab=qbanks" className="flex items-center gap-1 hover:text-violet-500 transition-colors shrink-0">
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>QBank Library</span>
+            </Link>
+            {ancestors.map(a => (
+              <span key={a.id} className="flex items-center gap-1 min-w-0">
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-40" />
+                <Link href={`/qbanks/${a.id}`} className="hover:text-violet-500 transition-colors truncate max-w-[120px] sm:max-w-[180px]">
+                  {a.name}
+                </Link>
+              </span>
+            ))}
+            {ancestors.length > 0 && (
+              <span className="flex items-center gap-1 min-w-0">
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-40" />
+                <span className="text-foreground font-medium truncate max-w-[120px] sm:max-w-[180px]">{qbank.name}</span>
+              </span>
+            )}
+          </div>
           <PageHeader
             icon={Stethoscope}
             iconColor="#a78bfa"
@@ -1174,8 +1427,11 @@ export default function QbankDetail() {
           <FileText className="h-4 w-4 text-violet-500" />
           <span className="font-medium text-foreground">{totalQuestions}</span> question{totalQuestions !== 1 ? "s" : ""}
         </span>
-        {qbank.subQbanks && qbank.subQbanks.length > 0 && (
-          <span className="text-muted-foreground">{qbank.subQbanks.length} sub-bank{qbank.subQbanks.length !== 1 ? "s" : ""}</span>
+        {directSubtopics.length > 0 && (
+          <span className="flex items-center gap-1.5">
+            <FolderOpen className="h-4 w-4 text-violet-400" />
+            <span className="font-medium text-foreground">{directSubtopics.length}</span> sub-topic{directSubtopics.length !== 1 ? "s" : ""}
+          </span>
         )}
       </div>
 
@@ -1184,6 +1440,14 @@ export default function QbankDetail() {
         <TabsList className="h-9 p-1 bg-muted/60">
           <TabsTrigger value="questions" className="gap-1.5 h-7 px-3 data-[state=active]:shadow-sm text-xs">
             <FileText className="h-3.5 w-3.5" /> Questions
+          </TabsTrigger>
+          <TabsTrigger value="subtopics" className="gap-1.5 h-7 px-3 data-[state=active]:shadow-sm text-xs">
+            <FolderOpen className="h-3.5 w-3.5" /> Sub-topics
+            {directSubtopics.length > 0 && (
+              <span className="ml-0.5 text-[10px] font-bold bg-violet-500/15 text-violet-600 rounded px-1">
+                {directSubtopics.length}
+              </span>
+            )}
           </TabsTrigger>
           <TabsTrigger value="performance" className="gap-1.5 h-7 px-3 data-[state=active]:shadow-sm text-xs">
             <BarChart2 className="h-3.5 w-3.5" /> Performance
@@ -1239,11 +1503,128 @@ export default function QbankDetail() {
           )}
         </TabsContent>
 
+        {/* Sub-topics tab */}
+        <TabsContent value="subtopics" className="mt-4">
+          <div className="flex items-center justify-between mb-4">
+            <p className="text-sm text-muted-foreground">
+              {directSubtopics.length === 0
+                ? "No sub-topics yet. Add one to organise nested question banks."
+                : `${directSubtopics.length} direct sub-topic${directSubtopics.length !== 1 ? "s" : ""} — click any to open it.`}
+            </p>
+            <Button
+              size="sm"
+              variant="outline"
+              className="gap-2 text-violet-600 border-violet-500/40 hover:bg-violet-500/10 hover:border-violet-500/60 shrink-0"
+              onClick={() => openAddSubtopic(id)}
+            >
+              <FolderPlus className="h-4 w-4" />
+              New Sub-topic
+            </Button>
+          </div>
+
+          {directSubtopics.length === 0 ? (
+            <div className="text-center py-16 border-2 border-dashed border-border/50 rounded-2xl">
+              <FolderOpen className="mx-auto h-10 w-10 text-muted-foreground mb-3 opacity-30" />
+              <p className="font-medium text-muted-foreground">No sub-topics</p>
+              <p className="text-sm text-muted-foreground mt-1 max-w-xs mx-auto">
+                Sub-topics let you organise question banks into unlimited levels of nesting.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                className="mt-4 gap-2 text-violet-600 border-violet-500/40 hover:bg-violet-500/10"
+                onClick={() => openAddSubtopic(id)}
+              >
+                <FolderPlus className="h-4 w-4" />
+                Add first sub-topic
+              </Button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {directSubtopics.map(sub => (
+                <SubtopicRow
+                  key={sub.id}
+                  qbank={sub}
+                  depth={0}
+                  byParent={qbankByParent}
+                  onAddChild={openAddSubtopic}
+                  onDelete={handleDeleteSubtopic}
+                />
+              ))}
+              <button
+                className="w-full flex items-center justify-center gap-2 px-3 py-2.5 mt-2 text-sm text-muted-foreground rounded-xl border border-dashed border-border/60 hover:text-violet-600 hover:bg-violet-500/5 hover:border-violet-500/40 transition-colors"
+                onClick={() => openAddSubtopic(id)}
+              >
+                <FolderPlus className="h-4 w-4" />
+                Add another sub-topic
+              </button>
+            </div>
+          )}
+        </TabsContent>
+
         {/* Performance tab */}
         <TabsContent value="performance" className="mt-4">
           <PerformanceTab qbankId={id} />
         </TabsContent>
       </Tabs>
+
+      {/* New Sub-topic Dialog */}
+      <Dialog open={showNewSubDialog} onOpenChange={setShowNewSubDialog}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FolderPlus className="h-5 w-5 text-violet-500" />
+              New Sub-topic
+            </DialogTitle>
+            <DialogDescription>
+              Create a nested question bank under{" "}
+              <span className="font-medium">
+                {newSubParentId === id
+                  ? qbank.name
+                  : (allQbanks as Qbank[] ?? []).find(q => q.id === newSubParentId)?.name ?? "this bank"}
+              </span>
+              .
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <Label htmlFor="sub-name">Name <span className="text-destructive">*</span></Label>
+              <Input
+                id="sub-name"
+                placeholder="e.g. Arrhythmias"
+                value={newSubName}
+                onChange={e => setNewSubName(e.target.value)}
+                onKeyDown={e => { if (e.key === "Enter" && newSubName.trim()) handleCreateSubtopic(); }}
+                autoFocus
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="sub-desc">Description <span className="text-xs text-muted-foreground">(optional)</span></Label>
+              <Textarea
+                id="sub-desc"
+                placeholder="Brief description…"
+                value={newSubDesc}
+                onChange={e => setNewSubDesc(e.target.value)}
+                rows={2}
+                className="resize-none"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setShowNewSubDialog(false)} disabled={isCreatingSub}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleCreateSubtopic}
+              disabled={!newSubName.trim() || isCreatingSub}
+              className="gap-2 bg-violet-600 hover:bg-violet-700 text-white"
+            >
+              {isCreatingSub ? <Loader2 className="h-4 w-4 animate-spin" /> : <FolderPlus className="h-4 w-4" />}
+              Create Sub-topic
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
