@@ -18,17 +18,15 @@ router.post("/mind-map", async (req, res): Promise<void> => {
     return;
   }
 
-  if (
-    !process.env.OPENROUTER_API_KEY &&
-    !process.env.OPENAI_API_KEY1 &&
-    !process.env.OPENAI_API_KEY &&
-    !process.env.AI_INTEGRATIONS_OPENAI_API_KEY
-  ) {
-    res.status(503).json({ error: "AI is not configured. Set OPENROUTER_API_KEY." });
+  let openai;
+  try {
+    const { getAIClient } = await import("../lib/ai-client");
+    openai = getAIClient();
+  } catch (err) {
+    res.status(503).json({ error: err instanceof Error ? err.message : "AI is not configured." });
     return;
   }
 
-  const { openai } = await import("@workspace/integrations-openai-ai-server");
   const content = cards
     ? `Topic: ${topic ?? "Study material"}\n\nCards:\n${cards.map((c, i) => `${i + 1}. Q: ${c.front}\n   A: ${c.back}`).join("\n")}`
     : `Topic: ${topic}`;
